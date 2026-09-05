@@ -9,11 +9,9 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.preference.ListPreference
-import androidx.preference.Preference
 import androidx.preference.PreferenceFragmentCompat
 import androidx.preference.PreferenceManager
 import androidx.preference.SeekBarPreference
-import androidx.preference.SwitchPreferenceCompat
 import com.shaderlay.app.R
 import com.shaderlay.app.shader.ShaderManager
 
@@ -145,24 +143,6 @@ class SettingsActivity : AppCompatActivity() {
 
         private fun updatePreferenceSummaries() {
             val sharedPrefs = PreferenceManager.getDefaultSharedPreferences(requireContext())
-
-            // Update performance mode summary
-            findPreference<ListPreference>(KEY_PERFORMANCE_MODE)?.let { pref ->
-                val value = sharedPrefs.getString(pref.key, "balanced")
-                val index = pref.findIndexOfValue(value)
-                if (index >= 0) {
-                    pref.summary = pref.entries[index]
-                }
-            }
-
-            // Update FPS limit summary
-            findPreference<ListPreference>(KEY_FPS_LIMIT)?.let { pref ->
-                val value = sharedPrefs.getString(pref.key, "60")
-                val index = pref.findIndexOfValue(value)
-                if (index >= 0) {
-                    pref.summary = pref.entries[index]
-                }
-            }
 
             // Update opacity summary
             findPreference<SeekBarPreference>(KEY_OVERLAY_OPACITY)?.let { pref ->
