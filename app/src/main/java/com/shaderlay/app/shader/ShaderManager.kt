@@ -278,17 +278,15 @@ class ShaderManager(private val context: Context) {
             varying vec2 v_TexCoord;
 
             void main() {
-                vec2 uv = v_TexCoord;
+                vec2 pixel = v_TexCoord * u_Resolution;
 
-                // Horizontal scanlines
-                float scanline = sin(uv.y * u_Resolution.y * 3.14159 * 2.0) * 0.5 + 0.5;
-                scanline = pow(scanline, 2.0);
-
-                // Subtle vertical pattern
-                float vertical = sin(uv.x * u_Resolution.x * 3.14159 * 0.5) * 0.1 + 0.9;
+                // Use a six-pixel period. A one-pixel sine wave is sampled at
+                // the same phase for every fragment and aliases into a flat tint.
+                float scanlinePhase = fract(pixel.y / 6.0);
+                float scanline = 1.0 - smoothstep(0.20, 0.55, scanlinePhase);
 
                 vec3 color = vec3(0.0, 0.0, 0.0);
-                float alpha = scanline * vertical * u_Opacity * 0.4;
+                float alpha = scanline * u_Opacity * 0.55;
 
                 gl_FragColor = vec4(color, alpha);
             }
