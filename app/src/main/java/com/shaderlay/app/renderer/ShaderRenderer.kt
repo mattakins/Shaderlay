@@ -1,10 +1,12 @@
 package com.shaderlay.app.renderer
 
 import android.content.Context
+import android.net.Uri
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import android.util.Log
+import androidx.preference.PreferenceManager
 import com.shaderlay.app.shader.ShaderManager
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -16,6 +18,12 @@ class ShaderRenderer(private val context: Context) : GLSurfaceView.Renderer {
 
     companion object {
         private const val TAG = "ShaderRenderer"
+        private const val KEY_SHADER_SELECTION = "shader_selection"
+        private const val KEY_SELECTED_SHADER_URI = "selected_shader_uri"
+        private const val KEY_OVERLAY_OPACITY = "overlay_opacity"
+        private const val KEY_PERFORMANCE_MODE = "performance_mode"
+
+        private val builtInShaders = setOf("none", "red_test", "crt", "scanlines", "lcd")
 
         // Vertex coordinates for full-screen quad
         private val VERTEX_COORDS = floatArrayOf(
@@ -50,19 +58,20 @@ class ShaderRenderer(private val context: Context) : GLSurfaceView.Renderer {
     private var textureBuffer: FloatBuffer? = null
 
     private var shaderProgram = 0
-    private var vertexHandle = 0
-    private var textureHandle = 0
-    private var mvpMatrixHandle = 0
-    private var opacityHandle = 0
-    private var timeHandle = 0
-    private var resolutionHandle = 0
+    private var vertexHandle = -1
+    private var textureHandle = -1
+    private var mvpMatrixHandle = -1
+    private var opacityHandle = -1
+    private var timeHandle = -1
+    private var resolutionHandle = -1
+
+    private var surfaceWidth = 0
+    private var surfaceHeight = 0
 
     private val mvpMatrix = FloatArray(16)
-    private val projectionMatrix = FloatArray(16)
-    private val viewMatrix = FloatArray(16)
 
     private var currentOpacity = 1.0f
-    private var currentShader = "red_test"
+    private var currentShader = ShaderManager.DEFAULT_SHADER
     private var performanceMode = PerformanceMode.BALANCED
     private var startTime = 0L
     private var frameCount = 0
@@ -84,31 +93,69 @@ class ShaderRenderer(private val context: Context) : GLSurfaceView.Renderer {
         // Initialize shader manager
         shaderManager = ShaderManager(context)
 
-        // Always use red_test shader for simple overlay
-        Log.d(TAG, "Loading red_test shader for overlay")
-        loadShader("red_test")
+        loadConfiguredSettings()
+        loadShader(currentShader)
 
         startTime = System.currentTimeMillis()
         lastFpsTime = startTime
     }
 
+    private fun loadConfiguredSettings() {
+        val preferences = PreferenceManager.getDefaultSharedPreferences(context)
+
+        currentOpacity = preferences.getInt(KEY_OVERLAY_OPACITY, 50) / 100.0f
+        performanceMode = when (preferences.getString(KEY_PERFORMANCE_MODE, "balanced")) {
+            "high" -> PerformanceMode.HIGH_QUALITY
+            "battery" -> PerformanceMode.BATTERY_SAVER
+            else -> PerformanceMode.BALANCED
+        }
+
+        val configuredShader = preferences.getString(
+            KEY_SHADER_SELECTION,
+            ShaderManager.DEFAULT_SHADER
+        ) ?: ShaderManager.DEFAULT_SHADER
+        currentShader = resolveShaderSelection(
+            configuredShader,
+            preferences.getString(KEY_SELECTED_SHADER_URI, null)
+        )
+
+        Log.d(
+            TAG,
+            "Configured shader=$currentShader, opacity=$currentOpacity, mode=$performanceMode"
+        )
+    }
+
+    private fun loadConfiguredExternalShader(uriString: String?): String {
+        if (uriString == null) {
+            Log.e(TAG, "External shader selected without a saved URI")
+            return ShaderManager.DEFAULT_SHADER
+        }
+
+        return try {
+            shaderManager?.loadExternalShader(Uri.parse(uriString)) ?: run {
+                Log.e(TAG, "Unable to load configured external shader: $uriString")
+                ShaderManager.DEFAULT_SHADER
+            }
+        } catch (exception: SecurityException) {
+            Log.e(TAG, "No permission to read configured external shader: $uriString", exception)
+            ShaderManager.DEFAULT_SHADER
+        }
+    }
+
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         Log.d(TAG, "onSurfaceChanged: ${width}x${height}")
 
+        surfaceWidth = width
+        surfaceHeight = height
         GLES20.glViewport(0, 0, width, height)
 
-        // Set up projection matrix
-        val ratio = width.toFloat() / height.toFloat()
-        Matrix.frustumM(projectionMatrix, 0, -ratio, ratio, -1f, 1f, 3f, 7f)
-
-        // Set up view matrix
-        Matrix.setLookAtM(viewMatrix, 0, 0f, 0f, 3f, 0f, 0f, 0f, 0f, 1f, 0f)
-
-        // Calculate MVP matrix
-        Matrix.multiplyMM(mvpMatrix, 0, projectionMatrix, 0, viewMatrix, 0)
+        // The quad is already expressed in clip-space coordinates. A perspective
+        // matrix put it directly on the near clipping plane on some GPUs, which
+        // resulted in a fully transparent overlay despite successful rendering.
+        Matrix.setIdentityM(mvpMatrix, 0)
 
         // Update resolution uniform
-        if (resolutionHandle != 0) {
+        if (resolutionHandle >= 0) {
             GLES20.glUseProgram(shaderProgram)
             GLES20.glUniform2f(resolutionHandle, width.toFloat(), height.toFloat())
         }
@@ -127,25 +174,33 @@ class ShaderRenderer(private val context: Context) : GLSurfaceView.Renderer {
         updateUniforms()
 
         // Bind vertex position
-        GLES20.glEnableVertexAttribArray(vertexHandle)
-        GLES20.glVertexAttribPointer(
-            vertexHandle, COORDS_PER_VERTEX,
-            GLES20.GL_FLOAT, false, VERTEX_STRIDE, vertexBuffer
-        )
+        if (vertexHandle >= 0) {
+            GLES20.glEnableVertexAttribArray(vertexHandle)
+            GLES20.glVertexAttribPointer(
+                vertexHandle, COORDS_PER_VERTEX,
+                GLES20.GL_FLOAT, false, VERTEX_STRIDE, vertexBuffer
+            )
+        }
 
         // Bind texture coordinates
-        GLES20.glEnableVertexAttribArray(textureHandle)
-        GLES20.glVertexAttribPointer(
-            textureHandle, COORDS_PER_TEXTURE,
-            GLES20.GL_FLOAT, false, TEXTURE_STRIDE, textureBuffer
-        )
+        if (textureHandle >= 0) {
+            GLES20.glEnableVertexAttribArray(textureHandle)
+            GLES20.glVertexAttribPointer(
+                textureHandle, COORDS_PER_TEXTURE,
+                GLES20.GL_FLOAT, false, TEXTURE_STRIDE, textureBuffer
+            )
+        }
 
         // Draw the quad
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
 
         // Disable vertex arrays
-        GLES20.glDisableVertexAttribArray(vertexHandle)
-        GLES20.glDisableVertexAttribArray(textureHandle)
+        if (vertexHandle >= 0) {
+            GLES20.glDisableVertexAttribArray(vertexHandle)
+        }
+        if (textureHandle >= 0) {
+            GLES20.glDisableVertexAttribArray(textureHandle)
+        }
 
         // Update frame counter
         updateFrameStats()
@@ -172,17 +227,17 @@ class ShaderRenderer(private val context: Context) : GLSurfaceView.Renderer {
         val timeSeconds = (currentTime - startTime) / 1000.0f
 
         // Update MVP matrix
-        if (mvpMatrixHandle != 0) {
+        if (mvpMatrixHandle >= 0) {
             GLES20.glUniformMatrix4fv(mvpMatrixHandle, 1, false, mvpMatrix, 0)
         }
 
         // Update opacity
-        if (opacityHandle != 0) {
+        if (opacityHandle >= 0) {
             GLES20.glUniform1f(opacityHandle, currentOpacity)
         }
 
         // Update time
-        if (timeHandle != 0) {
+        if (timeHandle >= 0) {
             GLES20.glUniform1f(timeHandle, timeSeconds)
         }
     }
@@ -227,11 +282,8 @@ class ShaderRenderer(private val context: Context) : GLSurfaceView.Renderer {
         shaderManager?.let { manager ->
             val program = manager.createShaderProgram(shaderName)
             if (program != 0) {
-                // Clean up old program
-                if (shaderProgram != 0) {
-                    GLES20.glDeleteProgram(shaderProgram)
-                }
-
+                // ShaderManager owns and caches program objects. Keep previous
+                // programs alive so a later selection can safely reuse them.
                 shaderProgram = program
                 currentShader = shaderName
 
@@ -243,11 +295,32 @@ class ShaderRenderer(private val context: Context) : GLSurfaceView.Renderer {
                 timeHandle = GLES20.glGetUniformLocation(shaderProgram, "u_Time")
                 resolutionHandle = GLES20.glGetUniformLocation(shaderProgram, "u_Resolution")
 
+                updateResolutionUniform()
+
                 Log.d(TAG, "Shader loaded successfully: $shaderName")
             } else {
                 Log.e(TAG, "Failed to load shader: $shaderName")
             }
         }
+    }
+
+    fun applyShaderSelection(shaderName: String, externalShaderUri: String?) {
+        loadShader(resolveShaderSelection(shaderName, externalShaderUri))
+    }
+
+    private fun resolveShaderSelection(shaderName: String, externalShaderUri: String?): String {
+        return if (shaderName in builtInShaders) {
+            shaderName
+        } else {
+            loadConfiguredExternalShader(externalShaderUri)
+        }
+    }
+
+    private fun updateResolutionUniform() {
+        if (resolutionHandle < 0 || surfaceWidth <= 0 || surfaceHeight <= 0) return
+
+        GLES20.glUseProgram(shaderProgram)
+        GLES20.glUniform2f(resolutionHandle, surfaceWidth.toFloat(), surfaceHeight.toFloat())
     }
 
     fun setOpacity(opacity: Float) {
@@ -263,13 +336,10 @@ class ShaderRenderer(private val context: Context) : GLSurfaceView.Renderer {
     fun cleanup() {
         Log.d(TAG, "Cleaning up ShaderRenderer")
 
-        if (shaderProgram != 0) {
-            GLES20.glDeleteProgram(shaderProgram)
-            shaderProgram = 0
-        }
-
+        GLES20.glUseProgram(0)
         shaderManager?.cleanup()
         shaderManager = null
+        shaderProgram = 0
     }
 
     private fun checkGLError(operation: String) {
@@ -280,4 +350,3 @@ class ShaderRenderer(private val context: Context) : GLSurfaceView.Renderer {
         }
     }
 }
-

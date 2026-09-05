@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
@@ -14,16 +15,22 @@ import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import androidx.preference.PreferenceManager
 import com.shaderlay.app.R
 import com.shaderlay.app.renderer.GLOverlaySurfaceView
+import com.shaderlay.app.shader.ShaderManager
 import com.shaderlay.app.ui.MainActivity
 
-class OverlayService : Service() {
+class OverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeListener {
 
     companion object {
         private const val TAG = "OverlayService"
         private const val NOTIFICATION_ID = 1001
         private const val CHANNEL_ID = "overlay_service_channel"
+        private const val KEY_OVERLAY_OPACITY = "overlay_opacity"
+        private const val KEY_SHADER_SELECTION = "shader_selection"
+        private const val KEY_SELECTED_SHADER_URI = "selected_shader_uri"
+        private const val DEFAULT_OVERLAY_OPACITY = 50
 
         const val ACTION_START_OVERLAY = "com.shaderlay.app.START_OVERLAY"
         const val ACTION_STOP_OVERLAY = "com.shaderlay.app.STOP_OVERLAY"
@@ -33,12 +40,21 @@ class OverlayService : Service() {
     private var windowManager: WindowManager? = null
     private var overlayView: GLOverlaySurfaceView? = null
     private var isOverlayActive = false
+    private lateinit var preferences: SharedPreferences
+    private var appliedShaderSelection: ShaderSelection? = null
+
+    private data class ShaderSelection(
+        val name: String,
+        val externalUri: String?
+    )
 
     override fun onCreate() {
         super.onCreate()
         Log.d(TAG, "OverlayService created")
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        preferences = PreferenceManager.getDefaultSharedPreferences(this)
+        preferences.registerOnSharedPreferenceChangeListener(this)
         createNotificationChannel()
     }
 
@@ -57,6 +73,44 @@ class OverlayService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onSharedPreferenceChanged(
+        sharedPreferences: SharedPreferences?,
+        key: String?
+    ) {
+        when (key) {
+            KEY_OVERLAY_OPACITY -> {
+                val opacity = sharedPreferences
+                    ?.getInt(KEY_OVERLAY_OPACITY, DEFAULT_OVERLAY_OPACITY)
+                    ?: DEFAULT_OVERLAY_OPACITY
+                overlayView?.updateOpacity(opacity / 100.0f)
+                Log.d(TAG, "Applied opacity in real time: $opacity%")
+            }
+
+            KEY_SHADER_SELECTION,
+            KEY_SELECTED_SHADER_URI -> applyConfiguredShader(sharedPreferences ?: preferences)
+        }
+    }
+
+    private fun applyConfiguredShader(sharedPreferences: SharedPreferences) {
+        val selection = readShaderSelection(sharedPreferences)
+        val view = overlayView ?: return
+        if (selection == appliedShaderSelection) return
+
+        appliedShaderSelection = selection
+        view.updateShader(selection.name, selection.externalUri)
+        Log.d(TAG, "Applying shader in real time: ${selection.name}")
+    }
+
+    private fun readShaderSelection(sharedPreferences: SharedPreferences): ShaderSelection {
+        return ShaderSelection(
+            name = sharedPreferences.getString(
+                KEY_SHADER_SELECTION,
+                ShaderManager.DEFAULT_SHADER
+            ) ?: ShaderManager.DEFAULT_SHADER,
+            externalUri = sharedPreferences.getString(KEY_SELECTED_SHADER_URI, null)
+        )
+    }
+
     private fun startOverlay() {
         if (isOverlayActive) {
             Log.d(TAG, "Overlay already active")
@@ -66,6 +120,7 @@ class OverlayService : Service() {
         try {
             // Create GLSurfaceView with proper transparency configuration for shader rendering
             overlayView = GLOverlaySurfaceView(this)
+            appliedShaderSelection = readShaderSelection(preferences)
 
             // Configure window layout parameters
             val layoutParams = WindowManager.LayoutParams().apply {
@@ -119,6 +174,7 @@ class OverlayService : Service() {
                 windowManager?.removeView(view)
             }
             overlayView = null
+            appliedShaderSelection = null
             isOverlayActive = false
 
             Log.d(TAG, "Overlay stopped successfully")
@@ -194,6 +250,9 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         Log.d(TAG, "OverlayService destroyed")
+        if (::preferences.isInitialized) {
+            preferences.unregisterOnSharedPreferenceChangeListener(this)
+        }
         stopOverlay()
         super.onDestroy()
     }
