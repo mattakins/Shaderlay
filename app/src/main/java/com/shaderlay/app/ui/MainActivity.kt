@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.util.Log
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -16,9 +17,9 @@ import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
-import android.widget.TextView
 import com.shaderlay.app.R
 import com.shaderlay.app.service.OverlayService
+import com.shaderlay.app.shader.ShaderManager
 
 class MainActivity : AppCompatActivity() {
 
@@ -35,7 +36,7 @@ class MainActivity : AppCompatActivity() {
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
-    ) { result ->
+    ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             if (Settings.canDrawOverlays(this)) {
                 Log.d(TAG, "Overlay permission granted")
@@ -254,6 +255,10 @@ class MainActivity : AppCompatActivity() {
     private fun openShaderFilePicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
                 "text/plain",
@@ -272,26 +277,40 @@ class MainActivity : AppCompatActivity() {
     private fun handleShaderFileSelection(uri: Uri) {
         Log.d(TAG, "Shader file selected: $uri")
 
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (exception: SecurityException) {
+            Log.w(
+                TAG,
+                "The document provider did not grant persistent access to $uri",
+                exception
+            )
+        }
+
         // Store the selected shader URI in the default SharedPreferences
         val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this)
-        prefs.edit().putString("selected_shader_uri", uri.toString()).apply()
-        prefs.edit().putString("shader_selection", "external").apply()
+        prefs.edit()
+            .putString("selected_shader_uri", uri.toString())
+            .putString("shader_selection", "external")
+            .apply()
 
         Toast.makeText(this, "Shader loaded: ${uri.lastPathSegment}", Toast.LENGTH_SHORT).show()
 
         // Update the shader display
         updateShaderDisplay()
 
-        // If overlay is active, restart it to apply the new shader
-        if (overlaySwitch.isChecked) {
-            stopOverlayService()
-            startOverlayService()
-        }
+        // A running overlay observes the preference and applies the shader immediately.
     }
 
     private fun updateShaderDisplay() {
         val prefs = androidx.preference.PreferenceManager.getDefaultSharedPreferences(this)
-        val shaderSelection = prefs.getString("shader_selection", "red_test") ?: "red_test"
+        val shaderSelection = prefs.getString(
+            "shader_selection",
+            ShaderManager.DEFAULT_SHADER
+        ) ?: ShaderManager.DEFAULT_SHADER
 
         val displayText = when (shaderSelection) {
             "external" -> {
@@ -300,7 +319,7 @@ class MainActivity : AppCompatActivity() {
                     val uri = Uri.parse(shaderUri)
                     "Current shader: ${uri.lastPathSegment ?: "external"}"
                 } else {
-                    "Current shader: red_test (fallback)"
+                    "Current shader: crt (fallback)"
                 }
             }
             "red_test" -> "Current shader: red_test (debug overlay)"

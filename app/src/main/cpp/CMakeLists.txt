@@ -18,6 +18,7 @@ find_library(log-lib log)
 find_library(android-lib android)
 find_library(gles2-lib GLESv2)
 find_library(egl-lib EGL)
+find_library(vulkan-lib vulkan)
 
 # Include directories
 include_directories(
@@ -33,6 +34,8 @@ set(NATIVE_SOURCES
     spirv_handler.cpp
     slang_parser.cpp
     jni_interface.cpp
+    vulkan_renderer.cpp
+    vulkan_jni.cpp
 )
 
 # Create the native library
@@ -44,6 +47,7 @@ target_link_libraries(shaderlaynative
     ${android-lib}
     ${gles2-lib}
     ${egl-lib}
+    ${vulkan-lib}
 )
 
 # Compiler-specific options

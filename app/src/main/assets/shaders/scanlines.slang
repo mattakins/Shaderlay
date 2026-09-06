@@ -37,15 +37,16 @@ void main()
     // Sample the original color
     vec3 col = texture(Source, uv).rgb;
 
-    // Horizontal scanlines
-    float scanline = sin(uv.y * params.OutputSize.y * 3.14159 * 2.0) * 0.5 + 0.5;
-    scanline = pow(scanline, 1.5);
+    // A multi-pixel period avoids aliasing into a uniform value at pixel centers.
+    vec2 pixel = uv * params.OutputSize.xy;
+    float scanlinePhase = fract(pixel.y / 6.0);
+    float scanline = 1.0 - smoothstep(0.20, 0.55, scanlinePhase);
 
     // Subtle vertical pattern
     float vertical = sin(uv.x * params.OutputSize.x * 3.14159 * 0.5) * 0.1 + 0.9;
 
     // Apply scanline effect
-    col *= scanline * vertical;
+    col *= (1.0 - scanline * 0.55) * vertical;
 
     FragColor = vec4(col, 1.0);
 }

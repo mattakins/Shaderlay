@@ -15,6 +15,7 @@ import androidx.preference.PreferenceManager
 import androidx.preference.SeekBarPreference
 import androidx.preference.SwitchPreferenceCompat
 import com.shaderlay.app.R
+import com.shaderlay.app.renderer.VulkanCapabilities
 import com.shaderlay.app.shader.ShaderManager
 
 class SettingsActivity : AppCompatActivity() {
@@ -53,6 +54,7 @@ class SettingsActivity : AppCompatActivity() {
             const val KEY_PERFORMANCE_MODE = "performance_mode"
             const val KEY_FPS_LIMIT = "fps_limit"
             const val KEY_AUTO_START = "auto_start"
+            const val KEY_USE_VULKAN = "use_vulkan"
         }
 
         private lateinit var shaderManager: ShaderManager
@@ -88,6 +90,7 @@ class SettingsActivity : AppCompatActivity() {
         private fun setupPreferences() {
             // Set up custom shader selection preference
             setupCustomShaderPreference()
+            setupVulkanPreference()
 
             // Performance mode
             findPreference<ListPreference>(KEY_PERFORMANCE_MODE)?.apply {
@@ -113,11 +116,29 @@ class SettingsActivity : AppCompatActivity() {
                 max = 100
                 setDefaultValue(50)
                 showSeekBarValue = true
+                updatesContinuously = true
                 title = getString(R.string.overlay_opacity)
                 summary = "Adjust overlay transparency"
             }
 
             updatePreferenceSummaries()
+        }
+
+        private fun setupVulkanPreference() {
+            val vulkanPreference = findPreference<SwitchPreferenceCompat>(KEY_USE_VULKAN)
+                ?: return
+            val supported = VulkanCapabilities.isSupported(requireContext())
+
+            if (!supported) {
+                preferenceManager.sharedPreferences
+                    ?.edit()
+                    ?.putBoolean(KEY_USE_VULKAN, false)
+                    ?.apply()
+                findPreference<androidx.preference.PreferenceCategory>("performance_settings")
+                    ?.removePreference(vulkanPreference)
+            }
+
+            Log.i(TAG, "Vulkan setting visible: $supported")
         }
 
         private fun setupCustomShaderPreference() {
@@ -197,6 +218,11 @@ class SettingsActivity : AppCompatActivity() {
                     val fps = sharedPreferences?.getString(key, "60") ?: "60"
                     Log.d(TAG, "FPS limit changed to: $fps")
                     // Update FPS limit in real-time
+                }
+
+                KEY_USE_VULKAN -> {
+                    val enabled = sharedPreferences?.getBoolean(key, false) ?: false
+                    Log.d(TAG, "Vulkan renderer enabled: $enabled")
                 }
             }
 

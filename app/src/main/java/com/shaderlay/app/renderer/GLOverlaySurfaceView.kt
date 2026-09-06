@@ -41,9 +41,9 @@ class GLOverlaySurfaceView @JvmOverloads constructor(
         Log.d(TAG, "GLOverlaySurfaceView initialized successfully")
     }
 
-    fun updateShader(shaderName: String) {
+    fun updateShader(shaderName: String, externalShaderUri: String? = null) {
         queueEvent {
-            shaderRenderer.loadShader(shaderName)
+            shaderRenderer.applyShaderSelection(shaderName, externalShaderUri)
         }
     }
 

@@ -6,9 +6,7 @@ import android.net.Uri
 import android.util.AttributeSet
 import android.util.Log
 import androidx.activity.result.ActivityResultLauncher
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
-import androidx.fragment.app.Fragment
 import androidx.preference.Preference
 import androidx.preference.PreferenceManager
 import com.shaderlay.app.shader.ShaderManager
@@ -77,7 +75,7 @@ class CustomShaderPreference @JvmOverloads constructor(
         shaderNames.add("__load_external__")
 
         val currentShader = PreferenceManager.getDefaultSharedPreferences(context)
-            .getString(key, "none") ?: "none"
+            .getString(key, ShaderManager.DEFAULT_SHADER) ?: ShaderManager.DEFAULT_SHADER
 
         val selectedIndex = shaderNames.indexOf(currentShader).takeIf { it >= 0 } ?: 0
 
@@ -113,6 +111,10 @@ class CustomShaderPreference @JvmOverloads constructor(
     private fun openFilePicker() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
+            addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            )
             type = "*/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
                 "text/plain",
@@ -153,10 +155,24 @@ class CustomShaderPreference @JvmOverloads constructor(
 
         val shaderName = manager.loadExternalShader(uri)
         if (shaderName != null) {
-            // Save selection
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (exception: SecurityException) {
+                Log.w(
+                    TAG,
+                    "The document provider did not grant persistent access to $uri",
+                    exception
+                )
+            }
+
+            // Save both the display name and URI so a new renderer can reload it.
             PreferenceManager.getDefaultSharedPreferences(context)
                 .edit()
                 .putString(key, shaderName)
+                .putString("selected_shader_uri", uri.toString())
                 .apply()
 
             updateSummary(shaderName)
@@ -255,7 +271,7 @@ class CustomShaderPreference @JvmOverloads constructor(
     }
 
     override fun onSetInitialValue(defaultValue: Any?) {
-        val value = getPersistedString(defaultValue as? String ?: "none")
+        val value = getPersistedString(defaultValue as? String ?: ShaderManager.DEFAULT_SHADER)
         updateSummary(value)
     }
 }

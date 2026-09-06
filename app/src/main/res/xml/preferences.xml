@@ -20,8 +20,16 @@
     </PreferenceCategory>
 
     <PreferenceCategory
+        android:key="performance_settings"
         android:title="Performance"
         app:iconSpaceReserved="false">
+
+        <SwitchPreferenceCompat
+            android:defaultValue="false"
+            android:key="use_vulkan"
+            android:summary="@string/use_vulkan_summary"
+            android:title="@string/use_vulkan"
+            app:iconSpaceReserved="false" />
 
         <ListPreference
             android:defaultValue="balanced"
