@@ -34,6 +34,7 @@ class OverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeList
         private const val CHANNEL_ID = "overlay_service_channel"
         private const val KEY_USE_VULKAN = "use_vulkan"
         private const val KEY_SHADER_SELECTION = "shader_selection"
+        private const val KEY_SELECTED_SHADER_URI = "selected_shader_uri"
         private const val KEY_OVERLAY_OPACITY = "overlay_opacity"
         private const val DEFAULT_OVERLAY_OPACITY = 50
         private const val PERCENT_SCALE = 100.0F
@@ -85,33 +86,8 @@ class OverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 }
             }
 
-            KEY_SHADER_SELECTION -> {
-                val shaderName = sharedPreferences
-                    ?.getString(KEY_SHADER_SELECTION, "crt")
-                    ?: "crt"
-                mainHandler.post {
-                    if (!isOverlayActive) return@post
-
-                    val useVulkan = shouldUseVulkan(shaderName)
-                    when (val view = overlayView) {
-                        is VulkanOverlaySurfaceView -> {
-                            if (useVulkan) {
-                                view.updateShader(shaderName)
-                            } else {
-                                replaceOverlayView(forceOpenGl = true)
-                            }
-                        }
-
-                        is GLOverlaySurfaceView -> {
-                            if (useVulkan) {
-                                replaceOverlayView()
-                            } else {
-                                view.updateShader(shaderName)
-                            }
-                        }
-                    }
-                }
-            }
+            KEY_SHADER_SELECTION,
+            KEY_SELECTED_SHADER_URI -> applyShaderSelection(sharedPreferences ?: preferences)
 
             KEY_OVERLAY_OPACITY -> {
                 val opacity = sharedPreferences
@@ -120,6 +96,34 @@ class OverlayService : Service(), SharedPreferences.OnSharedPreferenceChangeList
                 when (val view = overlayView) {
                     is VulkanOverlaySurfaceView -> view.updateOpacity(opacity / PERCENT_SCALE)
                     is GLOverlaySurfaceView -> view.updateOpacity(opacity / PERCENT_SCALE)
+                }
+            }
+        }
+    }
+
+    private fun applyShaderSelection(sharedPreferences: SharedPreferences) {
+        val shaderName = sharedPreferences.getString(KEY_SHADER_SELECTION, "crt") ?: "crt"
+        val externalShaderUri = sharedPreferences.getString(KEY_SELECTED_SHADER_URI, null)
+
+        mainHandler.post {
+            if (!isOverlayActive) return@post
+
+            val useVulkan = shouldUseVulkan(shaderName)
+            when (val view = overlayView) {
+                is VulkanOverlaySurfaceView -> {
+                    if (useVulkan) {
+                        view.updateShader(shaderName)
+                    } else {
+                        replaceOverlayView(forceOpenGl = true)
+                    }
+                }
+
+                is GLOverlaySurfaceView -> {
+                    if (useVulkan) {
+                        replaceOverlayView()
+                    } else {
+                        view.updateShader(shaderName, externalShaderUri)
+                    }
                 }
             }
         }
