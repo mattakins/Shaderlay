@@ -8,6 +8,7 @@ class ShaderManager(private val context: Context) {
 
     companion object {
         private const val TAG = "ShaderManager"
+        const val DEFAULT_SHADER = "crt"
     }
 
     private val shaderCache = mutableMapOf<String, Int>()
@@ -72,6 +73,7 @@ class ShaderManager(private val context: Context) {
     private fun loadVertexShader(shaderName: String): Int {
         val vertexShaderCode = when {
             shaderName == "none" -> getDefaultVertexShader()
+            shaderName == "red_test" -> getDefaultVertexShader()
             shaderName == "crt" -> getCRTVertexShader()
             shaderName == "scanlines" -> getScanlinesVertexShader()
             shaderName == "lcd" -> getLCDVertexShader()
@@ -134,7 +136,19 @@ class ShaderManager(private val context: Context) {
             }
         }
 
-        return loadShader(GLES20.GL_FRAGMENT_SHADER, finalShaderCode)
+        val fragmentShader = loadShader(GLES20.GL_FRAGMENT_SHADER, finalShaderCode)
+        if (fragmentShader != 0 || !externalShaders.containsKey(shaderName)) {
+            return fragmentShader
+        }
+
+        Log.w(
+            TAG,
+            "External shader '$shaderName' is not GLES2 compatible; using a visual fallback"
+        )
+        return loadShader(
+            GLES20.GL_FRAGMENT_SHADER,
+            createExternalFallbackEffect(shaderName)
+        )
     }
 
     private fun loadShader(type: Int, shaderCode: String): Int {
@@ -152,7 +166,7 @@ class ShaderManager(private val context: Context) {
         if (compileStatus[0] != GLES20.GL_TRUE) {
             val error = GLES20.glGetShaderInfoLog(shader)
             Log.e(TAG, "Could not compile shader of type $type: $error")
-            Log.e(TAG, "Shader code: $shaderCode")
+            Log.e(TAG, "Shader source length: ${shaderCode.length}")
             GLES20.glDeleteShader(shader)
             return 0
         }
@@ -264,17 +278,15 @@ class ShaderManager(private val context: Context) {
             varying vec2 v_TexCoord;
 
             void main() {
-                vec2 uv = v_TexCoord;
+                vec2 pixel = v_TexCoord * u_Resolution;
 
-                // Horizontal scanlines
-                float scanline = sin(uv.y * u_Resolution.y * 3.14159 * 2.0) * 0.5 + 0.5;
-                scanline = pow(scanline, 2.0);
-
-                // Subtle vertical pattern
-                float vertical = sin(uv.x * u_Resolution.x * 3.14159 * 0.5) * 0.1 + 0.9;
+                // Use a six-pixel period. A one-pixel sine wave is sampled at
+                // the same phase for every fragment and aliases into a flat tint.
+                float scanlinePhase = fract(pixel.y / 6.0);
+                float scanline = 1.0 - smoothstep(0.20, 0.55, scanlinePhase);
 
                 vec3 color = vec3(0.0, 0.0, 0.0);
-                float alpha = scanline * vertical * u_Opacity * 0.4;
+                float alpha = scanline * u_Opacity * 0.55;
 
                 gl_FragColor = vec4(color, alpha);
             }
@@ -296,22 +308,13 @@ class ShaderManager(private val context: Context) {
             varying vec2 v_TexCoord;
 
             void main() {
-                vec2 uv = v_TexCoord;
+                vec2 pixel = v_TexCoord * u_Resolution;
+                vec2 cell = fract(pixel / 8.0);
+                float verticalLine = 1.0 - smoothstep(0.0, 0.22, cell.x);
+                float horizontalLine = 1.0 - smoothstep(0.0, 0.22, cell.y);
+                float grid = max(verticalLine, horizontalLine);
 
-                // LCD grid pattern
-                vec2 grid = abs(fract(uv * u_Resolution / 3.0) - 0.5) / fwidth(uv * u_Resolution / 3.0);
-                float line = min(grid.x, grid.y);
-
-                // Subpixel pattern
-                vec3 subpixel = vec3(1.0);
-                float mod_x = mod(uv.x * u_Resolution.x, 3.0);
-                if (mod_x < 1.0) subpixel = vec3(1.0, 0.3, 0.3); // Red
-                else if (mod_x < 2.0) subpixel = vec3(0.3, 1.0, 0.3); // Green
-                else subpixel = vec3(0.3, 0.3, 1.0); // Blue
-
-                vec3 color = mix(vec3(0.0), subpixel * 0.2, 1.0 - min(line, 1.0));
-
-                gl_FragColor = vec4(color, u_Opacity * 0.2);
+                gl_FragColor = vec4(vec3(0.0), (0.03 + grid * 0.38) * u_Opacity);
             }
         """.trimIndent()
     }
@@ -340,6 +343,11 @@ class ShaderManager(private val context: Context) {
     fun loadExternalShader(uri: android.net.Uri): String? {
         val externalShader = externalShaderManager.loadShaderFromUri(uri)
         return if (externalShader != null) {
+            shaderCache.remove(externalShader.name)?.let { program ->
+                if (GLES20.glIsProgram(program)) {
+                    GLES20.glDeleteProgram(program)
+                }
+            }
             externalShaders[externalShader.name] = externalShader
             Log.d(TAG, "Loaded external shader: ${externalShader.name}")
             externalShader.name
@@ -632,6 +640,15 @@ class ShaderManager(private val context: Context) {
                 gl_FragColor = vec4(color, u_Opacity * 0.3);
             }
         """.trimIndent()
+    }
+
+    private fun createExternalFallbackEffect(shaderName: String): String {
+        return when {
+            shaderName.contains("lcd", ignoreCase = true) -> getLCDFragmentShader()
+            shaderName.contains("crt", ignoreCase = true) -> getCRTFragmentShader()
+            shaderName.contains("scan", ignoreCase = true) -> getScanlinesFragmentShader()
+            else -> createGenericEffect()
+        }
     }
 
     private fun generateSimpleFragmentShader(): String {

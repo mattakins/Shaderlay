@@ -113,6 +113,7 @@ class SettingsActivity : AppCompatActivity() {
                 max = 100
                 setDefaultValue(50)
                 showSeekBarValue = true
+                updatesContinuously = true
                 title = getString(R.string.overlay_opacity)
                 summary = "Adjust overlay transparency"
             }

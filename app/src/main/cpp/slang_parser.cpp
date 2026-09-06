@@ -219,13 +219,12 @@ uniform float u_Opacity;
 varying vec2 v_TexCoord;
 
 void main() {
-    vec2 uv = v_TexCoord;
-
-    float scanline = sin(uv.y * u_Resolution.y * 3.14159 * 2.0) * 0.5 + 0.5;
-    scanline = pow(scanline, 2.0);
+    vec2 pixel = v_TexCoord * u_Resolution;
+    float scanlinePhase = fract(pixel.y / 6.0);
+    float scanline = 1.0 - smoothstep(0.20, 0.55, scanlinePhase);
 
     vec3 color = vec3(0.0);
-    float alpha = scanline * u_Opacity * 0.4;
+    float alpha = scanline * u_Opacity * 0.55;
 
     gl_FragColor = vec4(color, alpha);
 }
