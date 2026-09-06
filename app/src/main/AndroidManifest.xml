@@ -24,6 +24,16 @@
         android:glEsVersion="0x00020000"
         android:required="true" />
 
+    <!-- Vulkan is an optional rendering backend. Unsupported devices keep using OpenGL ES. -->
+    <uses-feature
+        android:name="android.hardware.vulkan.level"
+        android:required="false"
+        android:version="0" />
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:required="false"
+        android:version="0x00400000" />
+
     <application
         android:allowBackup="true"
         android:dataExtractionRules="@xml/data_extraction_rules"
