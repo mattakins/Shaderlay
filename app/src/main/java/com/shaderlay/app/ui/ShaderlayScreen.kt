@@ -70,6 +70,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shaderlay.app.core.AreaConfig
 import com.shaderlay.app.core.EngineStatus
+import com.shaderlay.app.core.NeutralMode
 import com.shaderlay.app.core.ProfileStore
 import com.shaderlay.app.core.Session
 import com.shaderlay.app.core.SessionState
@@ -371,12 +372,26 @@ private fun NowShading(state: SessionState, presets: List<Preset>, compact: Bool
             AreaFacts(state)
         }
         AnimatedVisibility(state.editingUsesSensors, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Reacts to tilt", style = Type.bodyMedium)
-                    Text("Light and glare follow how you hold the device.", style = Type.small)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Reacts to tilt", style = Type.bodyMedium)
+                        Text(
+                            when (state.neutralMode) {
+                                NeutralMode.Auto -> "Level resets when you settle into a new position."
+                                NeutralMode.Fixed -> "Level only changes when you press Recenter."
+                                NeutralMode.Follow -> "Level slowly follows how you hold the device."
+                            },
+                            style = Type.small,
+                        )
+                    }
+                    TextAction("Recenter") { Session.recenterTilt() }
                 }
-                TextAction("Recenter") { Session.recenterTilt() }
+                Segments(
+                    "Level position",
+                    NeutralMode.entries.map { it.key to it.label },
+                    state.neutralMode.key,
+                ) { Session.setNeutralMode(NeutralMode.of(it)) }
             }
         }
         val err = state.startError ?: state.presetError ?: state.status?.error

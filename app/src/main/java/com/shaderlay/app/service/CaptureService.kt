@@ -21,6 +21,12 @@ import com.shaderlay.app.R
 import com.shaderlay.app.core.Session
 import com.shaderlay.app.engine.NativeEngine
 import com.shaderlay.app.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /** Holds the screen capture and mirrors the display into the engine. */
 class CaptureService : Service() {
@@ -28,6 +34,7 @@ class CaptureService : Service() {
     private var projection: MediaProjection? = null
     private var display: VirtualDisplay? = null
     private var size = 0 to 0
+    private var notificationJob: Job? = null
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayChanged(displayId: Int) {
@@ -42,6 +49,10 @@ class CaptureService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopSelf()
+            return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_RECENTER) {
+            Session.recenterTilt()
             return START_NOT_STICKY
         }
         startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
@@ -86,6 +97,13 @@ class CaptureService : Service() {
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
         running = true
         Session.onEngineStarted()
+        // While a tilt shader is on screen, Recenter takes the place of Save image
+        // (notifications show three actions).
+        notificationJob = CoroutineScope(Dispatchers.Main).launch {
+            Session.state.map { it.tiltActive }.distinctUntilChanged().collect { tilt ->
+                getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(tilt))
+            }
+        }
         return START_NOT_STICKY
     }
 
@@ -116,6 +134,7 @@ class CaptureService : Service() {
 
     override fun onDestroy() {
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
+        notificationJob?.cancel()
         running = false
         Session.onEngineStopped()
         display?.release()
@@ -127,7 +146,7 @@ class CaptureService : Service() {
         super.onDestroy()
     }
 
-    private fun notification(): Notification {
+    private fun notification(tilt: Boolean = false): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Shader overlay", NotificationManager.IMPORTANCE_LOW),
@@ -154,7 +173,17 @@ class CaptureService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Screenshot", shot).build())
-            .addAction(Notification.Action.Builder(null, "Save image", save).build())
+            .addAction(
+                if (tilt) {
+                    val recenter = PendingIntent.getService(
+                        this, 4, Intent(this, CaptureService::class.java).setAction(ACTION_RECENTER),
+                        PendingIntent.FLAG_IMMUTABLE,
+                    )
+                    Notification.Action.Builder(null, "Recenter tilt", recenter).build()
+                } else {
+                    Notification.Action.Builder(null, "Save image", save).build()
+                },
+            )
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
             .build()
     }
@@ -166,6 +195,7 @@ class CaptureService : Service() {
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val ACTION_STOP = "com.shaderlay.app.STOP"
+        const val ACTION_RECENTER = "com.shaderlay.app.RECENTER"
 
         @Volatile var running = false
             private set

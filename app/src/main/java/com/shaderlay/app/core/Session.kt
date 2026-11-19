@@ -76,6 +76,9 @@ data class SessionState(
     val params: List<ShaderParam> = emptyList(),
     /** Whether the edited profile's shader reacts to tilt. */
     val editingUsesSensors: Boolean = false,
+    /** Whether the shader on screen now is reading tilt. */
+    val tiltActive: Boolean = false,
+    val neutralMode: NeutralMode = NeutralMode.Auto,
     val paramsError: String? = null,
     val presetError: String? = null,
     val loadingPreset: Boolean = false,
@@ -98,6 +101,7 @@ object Session {
     private var appliedPreset: String? = UNSET
     private var ownUiVisible = true
     private lateinit var motion: MotionSensors
+    private lateinit var settings: android.content.SharedPreferences
     private var activeUsesSensors = false
 
     /** Packages that never change the active profile (shade, keyboards). */
@@ -106,6 +110,10 @@ object Session {
     fun init(context: Context) {
         store = ProfileStore(context)
         motion = MotionSensors(context)
+        settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val mode = NeutralMode.of(settings.getString(KEY_NEUTRAL, null))
+        motion.mode = mode
+        _state.update { it.copy(neutralMode = mode) }
         appPackage = context.packageName
         edit(ProfileStore.DEFAULT)
     }
@@ -201,10 +209,18 @@ object Session {
     /** Run the motion sensors only while a shader that reads them is on screen. */
     private fun updateMotion() {
         val s = _state.value
-        if (s.shading && activeUsesSensors) motion.start() else motion.stop()
+        val on = s.shading && activeUsesSensors
+        if (on) motion.start() else motion.stop()
+        if (on != s.tiltActive) _state.update { it.copy(tiltActive = on) }
     }
 
     fun recenterTilt() = motion.recenter()
+
+    fun setNeutralMode(mode: NeutralMode) {
+        motion.mode = mode
+        settings.edit().putString(KEY_NEUTRAL, mode.key).apply()
+        _state.update { it.copy(neutralMode = mode) }
+    }
 
     // ---- Applying profiles to the engine ----
 
@@ -337,4 +353,5 @@ object Session {
     }
 
     private const val UNSET = "\u0000unset"
+    private const val KEY_NEUTRAL = "neutral_mode"
 }
