@@ -114,7 +114,17 @@ fun ShaderlayScreen(
             val compactBar = maxWidth < 480.dp
             val overview: @Composable (Modifier) -> Unit = { m ->
                 Column(m.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    SetupCard(!a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
+                    if (!Session.deviceSupported) {
+                        Panel {
+                            Text("Needs Android 12 or newer", style = Type.section)
+                            Text(
+                                "Shaderlay keeps its overlay out of screen capture with a feature Android 11 doesn't have. " +
+                                    "Without it, the shader would shade its own output.",
+                                style = Type.body.copy(color = Ink.muted),
+                            )
+                        }
+                    }
+                    SetupCard(Session.deviceSupported && !a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
                     NowShading(state, presets, compact = !wide)
                     AppProfileCard(state)
                     PlacementCard(state.profile.config)
@@ -123,7 +133,7 @@ fun ShaderlayScreen(
                 }
             }
             Column {
-                TopBar(state, ready = a11y || state.overlayConnected, compact = compactBar)
+                TopBar(state, ready = Session.deviceSupported && (a11y || state.overlayConnected), compact = compactBar)
                 if (wide) {
                     Row(Modifier.fillMaxSize().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         overview(Modifier.weight(0.45f).fillMaxHeight())
@@ -547,7 +557,52 @@ private fun PlacementCard(c: AreaConfig) {
             "Feeds the shader the game's real pixels, like RetroArch does.",
             c.nativeDetect,
         ) { v -> set { it.copy(nativeDetect = v) } }
+        AnimatedVisibility(c.nativeDetect, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            OriginalSizePicker(c.nativeOverride) { size -> set { it.copy(nativeOverride = size) } }
+        }
         ToggleRow("Smooth final scaling", "Softens edges in Fit and Stretch.", c.smoothOutput) { v -> set { it.copy(smoothOutput = v) } }
+    }
+}
+
+private val ORIGINAL_SIZES = listOf(
+    "Game Boy, Game Boy Color" to intArrayOf(160, 144),
+    "Game Boy Advance" to intArrayOf(240, 160),
+    "NES, SNES" to intArrayOf(256, 224),
+    "NES (full)" to intArrayOf(256, 240),
+    "Genesis, Neo Geo" to intArrayOf(320, 224),
+    "PlayStation, Saturn" to intArrayOf(320, 240),
+    "DS (one screen)" to intArrayOf(256, 192),
+    "PSP" to intArrayOf(480, 272),
+)
+
+/** Lets the player pin the original size when detection guesses wrong. */
+@Composable
+private fun OriginalSizePicker(current: IntArray?, onPick: (IntArray?) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    val label = current?.let { c ->
+        ORIGINAL_SIZES.firstOrNull { it.second.contentEquals(c) }?.first?.let { "$it · ${c[0]} × ${c[1]}" } ?: "${c[0]} × ${c[1]}"
+    } ?: "Detect automatically"
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text("Original size", style = Type.bodyMedium, modifier = Modifier.weight(1f))
+        Box {
+            Row(
+                Modifier.focusRing().clip(Shapes.pill).background(Ink.ground).clickable { open = true }
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(label, style = Type.body.copy(color = Ink.nav), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("  ▾", style = Type.small)
+            }
+            DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Ink.raised) {
+                DropdownMenuItem(text = { Text("Detect automatically", style = Type.body) }, onClick = { open = false; onPick(null) })
+                ORIGINAL_SIZES.forEach { (name, size) ->
+                    DropdownMenuItem(
+                        text = { Text("$name · ${size[0]} × ${size[1]}", style = Type.body) },
+                        onClick = { open = false; onPick(size) },
+                    )
+                }
+            }
+        }
     }
 }
 

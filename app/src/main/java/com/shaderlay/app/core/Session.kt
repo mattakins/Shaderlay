@@ -121,6 +121,16 @@ object Session {
 
     fun onStartFailed(error: String) = _state.update { it.copy(starting = false, startError = error) }
 
+    /** Android 11 and some vendor ROMs can't keep the overlay out of screen capture. */
+    val deviceSupported: Boolean get() = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+
+    fun onOverlayUnsupported() = _state.update {
+        it.copy(
+            startError = "This device won't let Shaderlay keep its overlay out of screen capture, " +
+                "so the shader can't be drawn without shading itself.",
+        )
+    }
+
     fun onEngineStarted() {
         appliedPreset = UNSET
         _state.update { it.copy(running = true, starting = false, startError = null) }

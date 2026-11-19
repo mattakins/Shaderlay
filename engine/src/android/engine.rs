@@ -213,6 +213,7 @@ struct Engine {
     paused: bool,
     fps_window: (Instant, u32, f32),
     stats_logged: u32,
+    capture_ts: Option<i64>,
     skip_frames: u32,
     detect_holdoff: Option<Instant>,
     has_frame: bool,
@@ -257,6 +258,7 @@ impl Engine {
             paused: false,
             fps_window: (Instant::now(), 0, 0.0),
             stats_logged: 0,
+            capture_ts: None,
             skip_frames: 0,
             detect_holdoff: None,
             has_frame: false,
@@ -531,6 +533,7 @@ impl Engine {
             log::info!("imported capture buffer #{}", cap.imports.len());
         }
         cap.tex = Some(cap.imports[&key].1);
+        self.capture_ts = image.timestamp().ok();
         cap.held = Some(image);
         self.has_frame = true;
         self.render()
@@ -707,6 +710,11 @@ impl Engine {
             );
         }
         self.egl.swap(surface)?;
+        // Time from the frame being composed into the capture to our frame being queued.
+        let capture_ms = self
+            .capture_ts
+            .map(|ts| (monotonic_ns() - ts) as f32 / 1e6)
+            .unwrap_or(0.0);
 
         let (t0, n, fps) = &mut self.fps_window;
         *n += 1;
@@ -715,9 +723,10 @@ impl Engine {
             self.stats_logged += 1;
             if self.stats_logged % 5 == 0 {
                 log::info!(
-                    "{:.1} fps, {:.2} ms/frame, {}x{} -> {}x{}",
+                    "{:.1} fps, {:.2} ms/frame, capture-to-queue {:.1} ms, {}x{} -> {}x{}",
                     *fps,
                     started.elapsed().as_secs_f32() * 1000.0,
+                    capture_ms,
                     nw,
                     nh,
                     dst.w,
@@ -777,4 +786,14 @@ impl Engine {
         }
         self.status.lock().unwrap().running = false;
     }
+}
+
+/// CLOCK_MONOTONIC in nanoseconds, the clock AImage timestamps use.
+fn monotonic_ns() -> i64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec * 1_000_000_000 + ts.tv_nsec
 }

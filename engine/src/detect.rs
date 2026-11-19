@@ -48,18 +48,118 @@ const MAX_SCALE: usize = 16;
 const MIN_TRANSITIONS: usize = 64;
 const MIN_ALIGNED: f64 = 0.97;
 
-/// Whole-number scale factor along one axis, found from where colors change.
-fn axis_scale(transitions: &[usize]) -> usize {
+/// Every whole-number scale factor the color changes along one axis agree with, largest first.
+///
+/// Content made of flat tiles changes color only every few original pixels, so several
+/// factors can fit (a 7x image of 8-pixel tiles also fits 14x and 56x); the caller picks.
+fn axis_scales(transitions: &[usize]) -> Vec<usize> {
     if transitions.len() < MIN_TRANSITIONS {
-        return 1;
+        return vec![1];
     }
-    for k in (2..=MAX_SCALE).rev() {
-        let aligned = transitions.iter().filter(|&&p| p % k == 0).count();
-        if aligned as f64 / transitions.len() as f64 >= MIN_ALIGNED {
-            return k;
+    let mut ks: Vec<usize> = (2..=MAX_SCALE)
+        .rev()
+        .filter(|&k| {
+            let aligned = transitions.iter().filter(|&&p| p % k == 0).count();
+            aligned as f64 / transitions.len() as f64 >= MIN_ALIGNED
+        })
+        .collect();
+    ks.push(1);
+    ks
+}
+
+/// Original resolutions of common consoles and handhelds.
+const KNOWN: &[(i32, i32)] = &[
+    (160, 144), // Game Boy, Game Boy Color
+    (160, 152), // Neo Geo Pocket
+    (160, 102), // Lynx
+    (224, 144), // WonderSwan
+    (240, 160), // Game Boy Advance
+    (256, 192), // DS (one screen)
+    (256, 384), // DS (both screens)
+    (256, 224), // SNES, NES (cropped)
+    (256, 240), // NES
+    (256, 239), // SNES (overscan)
+    (288, 224),
+    (304, 224), // Neo Geo (cropped)
+    (320, 224), // Genesis, Neo Geo
+    (320, 240), // PlayStation, Saturn
+    (336, 240),
+    (384, 224), // CPS arcade
+    (400, 240), // 3DS top screen
+    (480, 272), // PSP
+    (512, 448), // SNES hi-res
+    (640, 480),
+];
+
+fn is_known(w: i32, h: i32) -> bool {
+    KNOWN
+        .iter()
+        .any(|&(kw, kh)| (kw - w).abs() <= 1 && (kh - h).abs() <= 1)
+}
+
+/// Candidate scale pairs: square pixels first, then the rest, each largest first.
+fn scale_pairs(xs: &[usize], ys: &[usize]) -> Vec<(usize, usize)> {
+    let mut pairs: Vec<(usize, usize)> = xs
+        .iter()
+        .filter(|k| ys.contains(k))
+        .map(|&k| (k, k))
+        .collect();
+    for &kx in xs {
+        for &ky in ys {
+            if kx != ky {
+                pairs.push((kx, ky));
+            }
         }
     }
-    1
+    pairs
+}
+
+/// The image's area snapped to whole original pixels at scale `k`, and its original size.
+fn snap(rect: Rect, k: (usize, usize)) -> (Rect, (i32, i32)) {
+    let nw = ((rect.w as f64) / k.0 as f64).round().max(1.0) as i32;
+    let nh = ((rect.h as f64) / k.1 as f64).round().max(1.0) as i32;
+    let (sw, sh) = (nw * k.0 as i32, nh * k.1 as i32);
+    (
+        Rect::new(
+            rect.x - (sw - rect.w) / 2,
+            rect.y - (sh - rect.h) / 2,
+            sw,
+            sh,
+        ),
+        (nw, nh),
+    )
+}
+
+/// Scenes with black edges hide part of the image. If the found image fits inside a known
+/// resolution at the same scale, use that whole resolution, centered where the emulator draws it.
+fn grow_to_known(
+    rect: Rect,
+    k: (usize, usize),
+    native: (i32, i32),
+    screen: (i32, i32),
+) -> Option<(Rect, (i32, i32))> {
+    if is_known(native.0, native.1) || k.0 < 2 || k.1 < 2 {
+        return None;
+    }
+    let (kx, ky) = (k.0 as i32, k.1 as i32);
+    let &(kw, kh) = KNOWN
+        .iter()
+        .filter(|&&(kw, kh)| kw >= native.0 && kh >= native.1)
+        .filter(|&&(kw, kh)| kw - native.0 <= native.0 / 2 && kh - native.1 <= native.1 / 2)
+        .filter(|&&(kw, kh)| kw * kx <= screen.0 && kh * ky <= screen.1)
+        .min_by_key(|&&(kw, kh)| kw * kh)?;
+    let (w, h) = (kw * kx, kh * ky);
+    // Emulators center the image; use the screen center when the found area agrees with it.
+    let cx = rect.x + rect.w / 2;
+    let cy = rect.y + rect.h / 2;
+    let centered = (cx - screen.0 / 2).abs() <= w / 4 && (cy - screen.1 / 2).abs() <= h / 4;
+    let (x, y) = if centered {
+        ((screen.0 - w) / 2, (screen.1 - h) / 2)
+    } else {
+        (cx - w / 2, cy - h / 2)
+    };
+    let grown = Rect::new(x, y, w, h);
+    grown.contains(&rect).then_some((grown, (kw, kh)))
 }
 
 #[inline]
@@ -67,8 +167,8 @@ fn differs(a: [u8; 3], b: [u8; 3]) -> bool {
     a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)
 }
 
-/// Whole-number scale factors (x, y) of the image inside `r`.
-pub fn scale_factors(f: &Frame, r: Rect) -> (usize, usize) {
+/// Candidate whole-number scale factors (x, y) of the image inside `r`.
+fn scale_candidates(f: &Frame, r: Rect) -> (Vec<usize>, Vec<usize>) {
     let (rx, ry, rw, rh) = (r.x as usize, r.y as usize, r.w as usize, r.h as usize);
     let mut xs = Vec::new();
     let row_step = (rh / 48).max(1);
@@ -94,7 +194,7 @@ pub fn scale_factors(f: &Frame, r: Rect) -> (usize, usize) {
             prev = cur;
         }
     }
-    (axis_scale(&xs), axis_scale(&ys))
+    (axis_scales(&xs), axis_scales(&ys))
 }
 
 /// Detected game image: where it is on screen and its original resolution.
@@ -105,16 +205,32 @@ pub struct Detection {
 }
 
 pub fn detect(f: &Frame, threshold: u8) -> Option<Detection> {
-    let mut rect = content_rect(f, threshold)?;
-    let (kx, ky) = scale_factors(f, rect);
-    // Snap the rect to whole native pixels; dark edge pixels can shave a few columns off.
-    let nw = ((rect.w as f64) / kx as f64).round().max(1.0) as i32;
-    let nh = ((rect.h as f64) / ky as f64).round().max(1.0) as i32;
-    let (sw, sh) = (nw * kx as i32, nh * ky as i32);
-    rect.x -= (sw - rect.w) / 2;
-    rect.y -= (sh - rect.h) / 2;
-    rect.w = sw;
-    rect.h = sh;
+    let found = content_rect(f, threshold)?;
+    let (xs, ys) = scale_candidates(f, found);
+    let pairs = scale_pairs(&xs, &ys);
+    let screen = (f.width as i32, f.height as i32);
+    // In order of preference: a scale giving a known console resolution; one whose image grows
+    // to a known resolution (black edges); the largest factor both axes share; each axis's largest.
+    let exact = pairs
+        .iter()
+        .map(|&k| (k, snap(found, k)))
+        .find(|(_, (_, n))| is_known(n.0, n.1));
+    let grown = || {
+        pairs.iter().find_map(|&k| {
+            let (r, n) = snap(found, k);
+            grow_to_known(r, k, n, screen)
+        })
+    };
+    let (mut rect, (nw, nh)) = if let Some((_, s)) = exact {
+        s
+    } else if let Some(g) = grown() {
+        g
+    } else if let Some(&k) = xs.iter().find(|k| **k > 1 && ys.contains(k)) {
+        snap(found, (k, k))
+    } else {
+        snap(found, (xs[0], ys[0]))
+    };
+    rect = rect.clamp_to(screen.0, screen.1);
     Some(Detection {
         rect: rect.clamp_to(f.width as i32, f.height as i32),
         native: (nw, nh),
@@ -219,6 +335,54 @@ mod tests {
         let d = detect(&f, 16).unwrap();
         assert_eq!(d.rect, rect);
         assert_eq!(d.native, (256, 224));
+    }
+
+    /// 8x8 flat tiles scaled by `k`, with `edge` original pixels of black inside the image.
+    fn tiles(sw: usize, sh: usize, nw: usize, nh: usize, k: usize, edge: usize) -> Vec<u8> {
+        let mut buf = vec![0u8; sw * sh * 4];
+        let (ox, oy) = ((sw - nw * k) / 2, (sh - nh * k) / 2);
+        for y in 0..nh * k {
+            for x in 0..nw * k {
+                let (sx, sy) = (x / k, y / k);
+                if sx < edge || sy < edge || sx >= nw - edge || sy >= nh - edge {
+                    continue;
+                }
+                let t = (sx / 8 * 37 + sy / 8 * 91) % 180 + 50;
+                let i = ((oy + y) * sw + ox + x) * 4;
+                buf[i] = t as u8;
+                buf[i + 1] = (t * 3 % 200 + 40) as u8;
+                buf[i + 2] = (255 - t) as u8;
+            }
+        }
+        buf
+    }
+
+    #[test]
+    fn coarse_tiles_pick_known_resolution() {
+        let buf = tiles(1920, 1080, 160, 144, 7, 0);
+        let f = Frame {
+            data: &buf,
+            width: 1920,
+            height: 1080,
+            stride: 1920 * 4,
+        };
+        let d = detect(&f, 16).unwrap();
+        assert_eq!(d.native, (160, 144));
+        assert_eq!(d.rect, Rect::new(400, 36, 1120, 1008));
+    }
+
+    #[test]
+    fn black_edges_grow_to_full_image() {
+        let buf = tiles(1920, 1080, 160, 144, 7, 8);
+        let f = Frame {
+            data: &buf,
+            width: 1920,
+            height: 1080,
+            stride: 1920 * 4,
+        };
+        let d = detect(&f, 16).unwrap();
+        assert_eq!(d.native, (160, 144));
+        assert_eq!(d.rect, Rect::new(400, 36, 1120, 1008));
     }
 
     #[test]

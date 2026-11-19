@@ -13,8 +13,9 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.graphics.SurfaceTexture
+import android.view.Surface
+import android.view.TextureView
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.widget.FrameLayout
@@ -43,7 +44,7 @@ class OverlayService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private var scope: CoroutineScope? = null
     private var root: FrameLayout? = null
-    private var surfaceView: SurfaceView? = null
+    private var surfaceView: TextureView? = null
     private var params: WindowManager.LayoutParams? = null
     private var excluded = false
 
@@ -139,26 +140,53 @@ class OverlayService : AccessibilityService() {
     private fun show() {
         if (root != null) return
         val wm = getSystemService(WindowManager::class.java)
-        val sv = SurfaceView(this)
-        sv.setZOrderOnTop(true)
-        sv.holder.setFormat(PixelFormat.TRANSLUCENT)
-        sv.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) = Unit
-
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                excluded = CaptureExclusion.apply(root ?: return, sv, true)
-                if (!excluded) Log.w(TAG, "couldn't exclude overlay from capture")
-                NativeEngine.nativeSetOutput(holder.surface, width, height)
+        // A TextureView, not a SurfaceView: a SurfaceView gets an input region of its own that
+        // Android treats as an untrusted window, which blocks touches to the game underneath.
+        // A TextureView draws inside the trusted accessibility window, so touches pass through.
+        val sv = TextureView(this)
+        sv.isOpaque = false
+        var outSurface: Surface? = null
+        fun attach(st: SurfaceTexture, width: Int, height: Int) {
+            val frame = root ?: return
+            excluded = CaptureExclusion.apply(frame, null, true)
+            if (!excluded) {
+                // Without exclusion the shader would shade its own output in a loop.
+                Log.e(TAG, "couldn't exclude overlay from capture; not drawing")
+                Session.onOverlayUnsupported()
+                return
             }
-
-            override fun surfaceDestroyed(holder: SurfaceHolder) {
+            st.setDefaultBufferSize(width, height)
+            val surface = outSurface ?: Surface(st).also { outSurface = it }
+            NativeEngine.nativeSetOutput(surface, width, height)
+        }
+        sv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) = attach(st, width, height)
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = attach(st, width, height)
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
                 NativeEngine.nativeSetOutput(null, 0, 0)
+                outSurface?.release()
+                outSurface = null
+                return true
             }
-        })
+        }
         val frame = FrameLayout(this)
         frame.addView(sv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         sv.alpha = 0f
         val lp = layoutParams()
+        // The system can tear the window down on its own (seen when opening Settings);
+        // put it back as long as it should be showing.
+        frame.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: android.view.View) = Unit
+            override fun onViewDetachedFromWindow(v: android.view.View) {
+                if (root !== frame) return
+                Log.w(TAG, "overlay window was removed by the system; restoring")
+                root = null
+                surfaceView = null
+                NativeEngine.nativeSetOutput(null, 0, 0)
+                main.postDelayed({ if (Session.state.value.shading) show() }, 500)
+            }
+        })
         wm.addView(frame, lp)
         root = frame
         surfaceView = sv
@@ -232,11 +260,11 @@ class OverlayService : AccessibilityService() {
         scope?.launch {
             // Freeze the shaded frame, let capture see the overlay, screenshot, then restore.
             NativeEngine.nativeSetPaused(true)
-            CaptureExclusion.apply(frame, surfaceView, false)
+            CaptureExclusion.apply(frame, null, false)
             delay(120)
             performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
             delay(1500)
-            root?.let { CaptureExclusion.apply(it, surfaceView, true) }
+            root?.let { CaptureExclusion.apply(it, null, true) }
             delay(100)
             NativeEngine.nativeSetPaused(false)
         }
