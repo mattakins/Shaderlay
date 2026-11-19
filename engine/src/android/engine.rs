@@ -67,6 +67,8 @@ pub struct Status {
     pub fps: f32,
     pub frame_ms: f32,
     pub paused: bool,
+    /// The preset being compiled, while a compile is running.
+    pub compiling: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -120,10 +122,29 @@ pub fn uses_sensors(preset: &ShaderPreset) -> bool {
     })
 }
 
-pub struct Handle {
+/// What callers need to talk to the render thread. Cheap to clone, so callers never hold
+/// the global engine lock while they wait for a reply.
+#[derive(Clone)]
+pub struct Client {
     pub tx: Sender<Cmd>,
     pub status: Arc<Mutex<Status>>,
     pub sensors: Arc<Mutex<Sensors>>,
+}
+
+impl Client {
+    pub fn request<T>(&self, make: impl FnOnce(Sender<T>) -> Cmd) -> Result<T> {
+        let (tx, rx) = channel();
+        self.tx
+            .send(make(tx))
+            .map_err(|_| anyhow!("engine stopped"))?;
+        // Long enough for the slowest preset compile on a low-end GPU.
+        rx.recv_timeout(Duration::from_secs(120))
+            .map_err(|_| anyhow!("engine timed out"))
+    }
+}
+
+pub struct Handle {
+    pub client: Client,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -138,37 +159,45 @@ impl Handle {
         let loop_tx = tx.clone();
         let thread = std::thread::Builder::new()
             .name("shaderlay-render".into())
-            .spawn(move || match Engine::new(loop_tx, st, se) {
-                Ok(mut e) => {
-                    let _ = ready_tx.send(Ok(()));
-                    e.run(rx);
-                }
-                Err(err) => {
-                    let _ = ready_tx.send(Err(err));
+            .spawn(move || {
+                let crash_status = st.clone();
+                match Engine::new(loop_tx, st, se) {
+                    Ok(mut e) => {
+                        let _ = ready_tx.send(Ok(()));
+                        let run =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| e.run(rx)));
+                        if let Err(p) = run {
+                            let msg = p
+                                .downcast_ref::<String>()
+                                .cloned()
+                                .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                                .unwrap_or_default();
+                            log::error!("render thread stopped: {msg}");
+                            let mut s = crash_status.lock().unwrap_or_else(|e| e.into_inner());
+                            s.running = false;
+                            s.error = Some(format!("The renderer stopped unexpectedly. {msg}"));
+                        }
+                    }
+                    Err(err) => {
+                        let _ = ready_tx.send(Err(err));
+                    }
                 }
             })?;
         ready_rx.recv()??;
         Ok(Self {
-            tx,
-            status,
-            sensors,
+            client: Client {
+                tx,
+                status,
+                sensors,
+            },
             thread: Some(thread),
         })
-    }
-
-    pub fn request<T>(&self, make: impl FnOnce(Sender<T>) -> Cmd) -> Result<T> {
-        let (tx, rx) = channel();
-        self.tx
-            .send(make(tx))
-            .map_err(|_| anyhow!("engine stopped"))?;
-        rx.recv_timeout(Duration::from_secs(30))
-            .map_err(|_| anyhow!("engine timed out"))
     }
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        let _ = self.tx.send(Cmd::Quit);
+        let _ = self.client.tx.send(Cmd::Quit);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -206,10 +235,18 @@ struct Engine {
     source: Option<Target>,
     shaded: Option<Target>,
     probe: Option<Target>,
+    probe_buf: Vec<u8>,
     config: Config,
     stabilizer: Stabilizer,
     frame_count: usize,
-    frames_since_probe: u32,
+    /// When to look for the game next, and until when to look often (after a reset).
+    next_probe: Instant,
+    settle_until: Instant,
+    /// Capture reader replaced by a resize; kept until the new one delivers a frame.
+    retired: Option<Capture>,
+    uses_sensors: bool,
+    /// Whether `status.error` was set by a frame error (cleared by the next good frame).
+    frame_error: bool,
     paused: bool,
     fps_window: (Instant, u32, f32),
     stats_logged: u32,
@@ -251,10 +288,15 @@ impl Engine {
             source: None,
             shaded: None,
             probe: None,
+            probe_buf: Vec::new(),
             config: Config::default(),
             stabilizer: Stabilizer::default(),
             frame_count: 0,
-            frames_since_probe: u32::MAX / 2,
+            next_probe: Instant::now(),
+            settle_until: Instant::now(),
+            retired: None,
+            uses_sensors: false,
+            frame_error: false,
             paused: false,
             fps_window: (Instant::now(), 0, 0.0),
             stats_logged: 0,
@@ -267,8 +309,37 @@ impl Engine {
         })
     }
 
+    /// How often to redraw when no new capture frame arrives: while a tilt shader is on
+    /// screen (the game may be paused while the device moves) and while still finding the game.
+    fn tick(&self) -> Option<Duration> {
+        if !self.has_frame || self.paused || self.output.is_none() {
+            return None;
+        }
+        if self.uses_sensors && self.chain.is_some() {
+            return Some(Duration::from_millis(33));
+        }
+        if self.config.area == "auto" && Instant::now() < self.settle_until {
+            return Some(Duration::from_millis(100));
+        }
+        None
+    }
+
     fn run(&mut self, rx: Receiver<Cmd>) {
-        while let Ok(cmd) = rx.recv() {
+        loop {
+            let cmd = match self.tick() {
+                Some(t) => match rx.recv_timeout(t) {
+                    Ok(cmd) => cmd,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                        self.redraw();
+                        continue;
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                },
+                None => match rx.recv() {
+                    Ok(cmd) => cmd,
+                    Err(_) => break,
+                },
+            };
             let result = match cmd {
                 Cmd::Quit => break,
                 Cmd::FrameAvailable => {
@@ -302,9 +373,17 @@ impl Engine {
             if let Err(e) = result {
                 log::error!("frame: {e:#}");
                 self.status.lock().unwrap().error = Some(format!("{e:#}"));
+                self.frame_error = true;
             }
         }
         self.shutdown();
+    }
+
+    fn reset_detection(&mut self) {
+        self.stabilizer.reset();
+        let now = Instant::now();
+        self.next_probe = now;
+        self.settle_until = now + Duration::from_secs(3);
     }
 
     fn handle(&mut self, cmd: Cmd) {
@@ -335,24 +414,21 @@ impl Engine {
                 self.redraw();
             }
             Cmd::Config(c) => {
-                if c.area != self.config.area || c.threshold != self.config.threshold {
-                    self.stabilizer.reset();
-                    self.frames_since_probe = u32::MAX / 2;
-                }
+                let reset = c.area != self.config.area || c.threshold != self.config.threshold;
                 self.config = c;
+                if reset {
+                    self.reset_detection();
+                }
                 self.redraw();
             }
-            Cmd::ResetDetection => {
-                self.stabilizer.reset();
-                self.frames_since_probe = u32::MAX / 2;
-            }
+            Cmd::ResetDetection => self.reset_detection(),
             Cmd::Paused(p) => {
                 // Frames captured while the overlay was visible to capture are stale; drop a few.
                 // The system's screenshot preview shows the shaded image for a few seconds;
                 // keep the current game area rather than detecting that.
                 if self.paused && !p {
                     self.skip_frames = 3;
-                    self.detect_holdoff = Some(Instant::now() + Duration::from_secs(4));
+                    self.detect_holdoff = Some(Instant::now() + Duration::from_secs(8));
                 }
                 self.paused = p;
                 self.status.lock().unwrap().paused = p;
@@ -373,7 +449,12 @@ impl Engine {
     }
 
     fn set_capture(&mut self, w: i32, h: i32) -> Result<NativeWindow> {
-        self.release_capture();
+        // The virtual display still targets the old reader until the app points it at the
+        // new one; keep the old one alive until the new one delivers a frame.
+        if let Some(old) = self.capture.take() {
+            self.retire(old);
+        }
+        self.has_frame = false;
         let usage = HardwareBufferUsage::GPU_SAMPLED_IMAGE;
         let mut reader = ImageReader::new_with_usage(w, h, ImageFormat::RGBA_8888, usage, 4)
             .context("AImageReader_newWithUsage")?;
@@ -392,22 +473,34 @@ impl Engine {
             held: None,
             tex: None,
         });
-        self.stabilizer.reset();
-        self.frames_since_probe = u32::MAX / 2;
+        self.reset_detection();
         self.status.lock().unwrap().capture_size = (w, h);
         log::info!("capture {w}x{h}");
         Ok(window)
     }
 
-    fn release_capture(&mut self) {
-        if let Some(mut c) = self.capture.take() {
-            c.held = None;
-            unsafe {
-                for (_, (img, tex)) in c.imports.drain() {
-                    self.gl.delete_texture(tex);
-                    self.egl.destroy_image(img);
-                }
+    fn retire(&mut self, old: Capture) {
+        if let Some(prev) = self.retired.replace(old) {
+            self.free_capture(prev);
+        }
+    }
+
+    fn free_capture(&mut self, mut c: Capture) {
+        c.held = None;
+        unsafe {
+            for (_, (img, tex)) in c.imports.drain() {
+                self.gl.delete_texture(tex);
+                self.egl.destroy_image(img);
             }
+        }
+    }
+
+    fn release_capture(&mut self) {
+        if let Some(c) = self.capture.take() {
+            self.free_capture(c);
+        }
+        if let Some(c) = self.retired.take() {
+            self.free_capture(c);
         }
         self.has_frame = false;
     }
@@ -447,6 +540,7 @@ impl Engine {
     fn load_preset(&mut self, path: Option<PathBuf>) -> Result<(Vec<Param>, bool)> {
         self.chain = None;
         self.preset = None;
+        self.uses_sensors = false;
         self.status.lock().unwrap().preset = None;
         let Some(path) = path else {
             return Ok((Vec::new(), false));
@@ -455,6 +549,31 @@ impl Engine {
         let preset = ShaderPreset::try_parse(&path, features())
             .with_context(|| format!("parse {}", path.display()))?;
         let sensors = uses_sensors(&preset);
+
+        // Compiling can take seconds and nothing else renders meanwhile. Show the game
+        // unshaded rather than freezing the last shaded frame over it.
+        self.status.lock().unwrap().compiling = Some(path.display().to_string());
+        if let Some(o) = &self.output {
+            let (s, w, h) = (o.surface, o.w, o.h);
+            if self.egl.make_current(Some(s)).is_ok() {
+                unsafe {
+                    self.gfx
+                        .composite(&self.gl, None, (w, h), Rect::default(), [0.0; 4], false)
+                };
+                let _ = self.egl.swap(s);
+            }
+        }
+        let result = self.compile(&path, preset, sensors);
+        self.status.lock().unwrap().compiling = None;
+        result
+    }
+
+    fn compile(
+        &mut self,
+        path: &std::path::Path,
+        preset: ShaderPreset,
+        sensors: bool,
+    ) -> Result<(Vec<Param>, bool)> {
         let meta: Vec<_> = librashader::presets::get_parameter_meta(&preset)
             .context("read parameters")?
             .collect();
@@ -465,7 +584,7 @@ impl Engine {
                 glsl_version,
                 use_dsa: false,
                 force_no_mipmaps: false,
-                disable_cache: true,
+                disable_cache: false,
             };
             let p = preset.clone();
             match unsafe { FilterChain::load_from_preset(p, self.gl.clone(), Some(&options)) } {
@@ -499,7 +618,8 @@ impl Engine {
             })
             .collect();
         params.sort_by(|a, b| a.id.cmp(&b.id));
-        self.preset = Some(path.clone());
+        self.preset = Some(path.to_path_buf());
+        self.uses_sensors = sensors;
         self.status.lock().unwrap().preset = Some(path.display().to_string());
         Ok((params, sensors))
     }
@@ -527,15 +647,21 @@ impl Engine {
         if !cap.imports.contains_key(&key) {
             let img = self.egl.import(hb.as_ptr() as *const _)?;
             let tex = unsafe { external_texture(&self.gl)? };
-            unsafe { self.gl.bind_texture(GL_TEXTURE_EXTERNAL_OES, Some(tex)) };
-            self.egl.bind_image(&img);
             cap.imports.insert(key, (img, tex));
             log::info!("imported capture buffer #{}", cap.imports.len());
         }
-        cap.tex = Some(cap.imports[&key].1);
+        let (img, tex) = &cap.imports[&key];
+        // Re-attach every frame: some drivers only pick up new buffer contents on rebind.
+        unsafe { self.gl.bind_texture(GL_TEXTURE_EXTERNAL_OES, Some(*tex)) };
+        self.egl.bind_image(img);
+        cap.tex = Some(*tex);
         self.capture_ts = image.timestamp().ok();
         cap.held = Some(image);
         self.has_frame = true;
+        // The new reader works; the one it replaced can go.
+        if let Some(old) = self.retired.take() {
+            self.free_capture(old);
+        }
         self.render()
     }
 
@@ -550,10 +676,12 @@ impl Engine {
                 return Ok(self.with_native(self.config.manual_rect.clamp_to(cw, ch), None));
             }
             _ => {
-                self.frames_since_probe = self.frames_since_probe.saturating_add(1);
-                let held = self.detect_holdoff.is_some_and(|t| Instant::now() < t);
-                if self.frames_since_probe >= 30 && !held {
-                    self.frames_since_probe = 0;
+                let now = Instant::now();
+                let held = self.detect_holdoff.is_some_and(|t| now < t);
+                if now >= self.next_probe && !held {
+                    // Look often until the game is found, then twice a second.
+                    let settling = now < self.settle_until || self.stabilizer.current().is_none();
+                    self.next_probe = now + Duration::from_millis(if settling { 150 } else { 500 });
                     let d = self.probe()?;
                     if self.stabilizer.push(d) {
                         log::info!("game area {:?}", self.stabilizer.current());
@@ -569,10 +697,17 @@ impl Engine {
     fn with_native(&self, rect: Rect, d: Option<Detection>) -> (Rect, (i32, i32)) {
         let native = match (self.config.native_override, self.config.native_detect, d) {
             (Some(n), _, _) => n,
-            (None, true, Some(d)) => d.native,
+            (
+                None,
+                true,
+                Some(Detection {
+                    native: Some(n), ..
+                }),
+            ) => n,
             _ => (rect.w, rect.h),
         };
-        (rect, native)
+        // Keep render targets within what any GLES 3 GPU supports.
+        (rect, (native.0.clamp(1, 4096), native.1.clamp(1, 4096)))
     }
 
     /// Read the full capture back and look for the game's image.
@@ -587,12 +722,14 @@ impl Engine {
         }
         let probe = self.probe.as_ref().unwrap();
         let t = Instant::now();
-        let data = unsafe {
-            self.gfx.crop(&self.gl, tex, [0.0, 0.0, 1.0, 1.0], probe);
-            probe.read_top_down(&self.gl)
-        };
+        unsafe {
+            // A negative height draws the capture upside down, so the readback (which
+            // starts at the bottom row) comes out top-down without a CPU flip.
+            self.gfx.crop(&self.gl, tex, [0.0, 1.0, 1.0, -1.0], probe);
+            probe.read_into(&self.gl, &mut self.probe_buf);
+        }
         let frame = detect::Frame {
-            data: &data,
+            data: &self.probe_buf,
             width: w as usize,
             height: h as usize,
             stride: w as usize * 4,
@@ -737,6 +874,10 @@ impl Engine {
             *n = 0;
         }
         let mut st = self.status.lock().unwrap();
+        if self.frame_error {
+            st.error = None;
+            self.frame_error = false;
+        }
         st.content = Some(area);
         st.native = Some((nw, nh));
         st.output_rect = Some(dst);
@@ -783,6 +924,7 @@ impl Engine {
             {
                 t.delete(&self.gl);
             }
+            self.gfx.delete(&self.gl);
         }
         self.status.lock().unwrap().running = false;
     }

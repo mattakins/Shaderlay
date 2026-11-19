@@ -167,3 +167,12 @@ impl Egl {
         }
     }
 }
+
+impl Drop for Egl {
+    fn drop(&mut self) {
+        let _ = self.egl.make_current(self.display, None, None, None);
+        let _ = self.egl.destroy_surface(self.display, self.pbuffer);
+        let _ = self.egl.destroy_context(self.display, self.context);
+        let _ = self.egl.release_thread();
+    }
+}

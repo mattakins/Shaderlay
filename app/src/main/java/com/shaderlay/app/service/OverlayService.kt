@@ -21,7 +21,9 @@ import android.view.accessibility.AccessibilityEvent
 import android.widget.FrameLayout
 import android.widget.Toast
 import com.shaderlay.app.core.Session
+import com.shaderlay.app.engine.EngineThread
 import com.shaderlay.app.engine.NativeEngine
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -67,7 +69,6 @@ class OverlayService : AccessibilityService() {
             }
         }
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
-        rootInActiveWindow?.packageName?.let { Session.onForegroundApp(it.toString()) }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -96,16 +97,29 @@ class OverlayService : AccessibilityService() {
             ACTION_SNAPSHOT -> saveSnapshot()
             ACTION_SYSTEM_SCREENSHOT -> systemScreenshot()
         }
+        // Don't stay "started": the service should live and die with its accessibility binding.
+        stopSelf(startId)
         return START_NOT_STICKY
     }
 
+    override fun onUnbind(intent: Intent?): Boolean {
+        teardown()
+        return false
+    }
+
     override fun onDestroy() {
+        teardown()
+        super.onDestroy()
+    }
+
+    private fun teardown() {
+        if (instance !== this) return
         instance = null
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
         hide(animated = false)
         scope?.cancel()
+        scope = null
         Session.onOverlayConnected(false)
-        super.onDestroy()
     }
 
     private fun realSize(): Pair<Int, Int> {
@@ -157,17 +171,26 @@ class OverlayService : AccessibilityService() {
             }
             st.setDefaultBufferSize(width, height)
             val surface = outSurface ?: Surface(st).also { outSurface = it }
-            NativeEngine.nativeSetOutput(surface, width, height)
+            EngineThread.post { NativeEngine.nativeSetOutput(surface, width, height) }
         }
         sv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) = attach(st, width, height)
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = attach(st, width, height)
             override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                NativeEngine.nativeSetOutput(null, 0, 0)
-                outSurface?.release()
+                // A window fading out must not detach a newer window that has taken over.
+                val current = surfaceView === sv || root == null
+                val surface = outSurface
                 outSurface = null
-                return true
+                EngineThread.post {
+                    if (current) NativeEngine.nativeSetOutput(null, 0, 0)
+                    // Release only after the engine has let go of it.
+                    main.post {
+                        surface?.release()
+                        st.release()
+                    }
+                }
+                return false
             }
         }
         val frame = FrameLayout(this)
@@ -183,11 +206,11 @@ class OverlayService : AccessibilityService() {
                 Log.w(TAG, "overlay window was removed by the system; restoring")
                 root = null
                 surfaceView = null
-                NativeEngine.nativeSetOutput(null, 0, 0)
-                main.postDelayed({ if (Session.state.value.shading) show() }, 500)
+                EngineThread.post { NativeEngine.nativeSetOutput(null, 0, 0) }
+                main.postDelayed({ if (Session.state.value.shading && instance === this@OverlayService) show() }, 500)
             }
         })
-        wm.addView(frame, lp)
+        if (runCatching { wm.addView(frame, lp) }.onFailure { Log.e(TAG, "couldn't add overlay: $it") }.isFailure) return
         root = frame
         surfaceView = sv
         params = lp
@@ -219,7 +242,7 @@ class OverlayService : AccessibilityService() {
 
     /** Detach the engine from the overlay before the engine stops. */
     fun detachOutput() {
-        NativeEngine.nativeSetOutput(null, 0, 0)
+        EngineThread.post { NativeEngine.nativeSetOutput(null, 0, 0) }
     }
 
     // ---- Screenshots ----
@@ -233,18 +256,26 @@ class OverlayService : AccessibilityService() {
         scope?.launch {
             val name = "Shaderlay_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".png"
             val err = withContext(Dispatchers.IO) {
-                val tmp = File(cacheDir, "snapshot.png")
-                NativeEngine.nativeSnapshot(tmp.absolutePath)?.let { return@withContext it }
-                val values = ContentValues().apply {
-                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Shaderlay")
+                val tmp = File.createTempFile("snapshot", ".png", cacheDir)
+                try {
+                    NativeEngine.nativeSnapshot(tmp.absolutePath)?.let { return@withContext it }
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Shaderlay")
+                    }
+                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: return@withContext "couldn't create the image file"
+                    val out = contentResolver.openOutputStream(uri)
+                    if (out == null) {
+                        contentResolver.delete(uri, null, null)
+                        return@withContext "couldn't write the image file"
+                    }
+                    out.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+                    null
+                } finally {
+                    tmp.delete()
                 }
-                val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                    ?: return@withContext "couldn't create the image file"
-                contentResolver.openOutputStream(uri)?.use { out -> tmp.inputStream().use { it.copyTo(out) } }
-                tmp.delete()
-                null
             }
             toast(err?.let { "Screenshot failed: $it" } ?: "Saved to Pictures/Shaderlay")
         }
@@ -260,13 +291,19 @@ class OverlayService : AccessibilityService() {
         scope?.launch {
             // Freeze the shaded frame, let capture see the overlay, screenshot, then restore.
             NativeEngine.nativeSetPaused(true)
-            CaptureExclusion.apply(frame, null, false)
-            delay(120)
-            performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
-            delay(1500)
-            root?.let { CaptureExclusion.apply(it, null, true) }
-            delay(100)
-            NativeEngine.nativeSetPaused(false)
+            try {
+                CaptureExclusion.apply(frame, null, false)
+                delay(120)
+                performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+                delay(1500)
+            } finally {
+                // Always restore, even if cancelled: otherwise the shader would shade itself.
+                withContext(NonCancellable) {
+                    root?.let { CaptureExclusion.apply(it, null, true) }
+                    delay(100)
+                    NativeEngine.nativeSetPaused(false)
+                }
+            }
         }
     }
 

@@ -52,9 +52,10 @@ const MIN_ALIGNED: f64 = 0.97;
 ///
 /// Content made of flat tiles changes color only every few original pixels, so several
 /// factors can fit (a 7x image of 8-pixel tiles also fits 14x and 56x); the caller picks.
+/// Empty when there's too little detail to tell (a dark or flat scene).
 fn axis_scales(transitions: &[usize]) -> Vec<usize> {
     if transitions.len() < MIN_TRANSITIONS {
-        return vec![1];
+        return Vec::new();
     }
     let mut ks: Vec<usize> = (2..=MAX_SCALE)
         .rev()
@@ -201,12 +202,26 @@ fn scale_candidates(f: &Frame, r: Rect) -> (Vec<usize>, Vec<usize>) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Detection {
     pub rect: Rect,
-    pub native: (i32, i32),
+    /// `None` when the scene has too little detail to measure the scale.
+    pub native: Option<(i32, i32)>,
+}
+
+impl Detection {
+    /// Whether the original size is a known console resolution.
+    pub fn is_known(&self) -> bool {
+        self.native.is_some_and(|(w, h)| is_known(w, h))
+    }
 }
 
 pub fn detect(f: &Frame, threshold: u8) -> Option<Detection> {
     let found = content_rect(f, threshold)?;
     let (xs, ys) = scale_candidates(f, found);
+    if xs.is_empty() || ys.is_empty() {
+        return Some(Detection {
+            rect: found,
+            native: None,
+        });
+    }
     let pairs = scale_pairs(&xs, &ys);
     let screen = (f.width as i32, f.height as i32);
     // In order of preference: a scale giving a known console resolution; one whose image grows
@@ -233,7 +248,7 @@ pub fn detect(f: &Frame, threshold: u8) -> Option<Detection> {
     rect = rect.clamp_to(screen.0, screen.1);
     Some(Detection {
         rect: rect.clamp_to(f.width as i32, f.height as i32),
-        native: (nw, nh),
+        native: Some((nw, nh)),
     })
 }
 
@@ -257,6 +272,14 @@ impl Stabilizer {
     /// Feed one detection; returns true when the accepted result changed.
     pub fn push(&mut self, d: Option<Detection>) -> bool {
         let Some(d) = d else { return false };
+        // A dark or plain scene inside a game we've already measured says nothing new.
+        if let Some(c) = self.current {
+            if c.is_known() && !d.is_known() && c.rect.contains(&d.rect) {
+                self.candidate = None;
+                self.seen = 0;
+                return false;
+            }
+        }
         if self.current == Some(d) {
             self.candidate = None;
             self.seen = 0;
@@ -273,6 +296,9 @@ impl Stabilizer {
             // Two matching looks, so a frame caught mid-transition isn't taken as the game.
             None => 2,
             Some(c) if c.rect.contains(&d.rect) => 6,
+            // Leaving a measured game for something unmeasured is usually an overlay (a
+            // screenshot preview, a menu popup); be sure before giving up the game.
+            Some(c) if c.is_known() && !d.is_known() => 10,
             // Toasts and volume popups over the game last a second or two; outlast them.
             Some(_) => 3,
         };
@@ -320,7 +346,7 @@ mod tests {
         };
         let d = detect(&f, 16).unwrap();
         assert_eq!(d.rect, rect);
-        assert_eq!(d.native, (160, 144));
+        assert_eq!(d.native, Some((160, 144)));
     }
 
     #[test]
@@ -334,7 +360,7 @@ mod tests {
         };
         let d = detect(&f, 16).unwrap();
         assert_eq!(d.rect, rect);
-        assert_eq!(d.native, (256, 224));
+        assert_eq!(d.native, Some((256, 224)));
     }
 
     /// 8x8 flat tiles scaled by `k`, with `edge` original pixels of black inside the image.
@@ -367,7 +393,7 @@ mod tests {
             stride: 1920 * 4,
         };
         let d = detect(&f, 16).unwrap();
-        assert_eq!(d.native, (160, 144));
+        assert_eq!(d.native, Some((160, 144)));
         assert_eq!(d.rect, Rect::new(400, 36, 1120, 1008));
     }
 
@@ -381,7 +407,7 @@ mod tests {
             stride: 1920 * 4,
         };
         let d = detect(&f, 16).unwrap();
-        assert_eq!(d.native, (160, 144));
+        assert_eq!(d.native, Some((160, 144)));
         assert_eq!(d.rect, Rect::new(400, 36, 1120, 1008));
     }
 
@@ -401,11 +427,11 @@ mod tests {
     fn stabilizer_resists_dark_scene() {
         let big = Detection {
             rect: Rect::new(0, 0, 100, 100),
-            native: (10, 10),
+            native: Some((10, 10)),
         };
         let small = Detection {
             rect: Rect::new(10, 10, 50, 50),
-            native: (5, 5),
+            native: Some((5, 5)),
         };
         let mut s = Stabilizer::default();
         assert!(!s.push(Some(big)));
@@ -415,5 +441,39 @@ mod tests {
         }
         assert!(s.push(Some(small)));
         assert_eq!(s.current(), Some(small));
+    }
+
+    #[test]
+    fn plain_scene_keeps_known_game() {
+        let game = Detection {
+            rect: Rect::new(400, 36, 1120, 1008),
+            native: Some((160, 144)),
+        };
+        let dialog = Detection {
+            rect: Rect::new(600, 400, 300, 100),
+            native: None,
+        };
+        let mut s = Stabilizer::default();
+        s.push(Some(game));
+        s.push(Some(game));
+        for _ in 0..20 {
+            assert!(!s.push(Some(dialog)));
+        }
+        assert_eq!(s.current(), Some(game));
+    }
+
+    #[test]
+    fn flat_frame_has_unknown_scale() {
+        let mut buf = vec![0u8; 400 * 300 * 4];
+        for px in buf.chunks_exact_mut(4).skip(400 * 100).take(400 * 100) {
+            px[0] = 200;
+        }
+        let f = Frame {
+            data: &buf,
+            width: 400,
+            height: 300,
+            stride: 1600,
+        };
+        assert_eq!(detect(&f, 16).unwrap().native, None);
     }
 }

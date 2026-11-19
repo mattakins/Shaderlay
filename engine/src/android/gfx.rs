@@ -104,6 +104,8 @@ impl Target {
         let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
         gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         if status != glow::FRAMEBUFFER_COMPLETE {
+            gl.delete_framebuffer(fbo);
+            gl.delete_texture(tex);
             return Err(anyhow!("framebuffer incomplete: {status:#x}"));
         }
         Ok(Self { tex, fbo, w, h })
@@ -112,6 +114,23 @@ impl Target {
     pub unsafe fn delete(self, gl: &glow::Context) {
         gl.delete_framebuffer(self.fbo);
         gl.delete_texture(self.tex);
+    }
+
+    /// Read the rows into `buf` in the order they're stored (bottom row first in GL terms).
+    pub unsafe fn read_into(&self, gl: &glow::Context, buf: &mut Vec<u8>) {
+        buf.resize(self.w as usize * self.h as usize * 4, 0);
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.fbo));
+        gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+        gl.read_pixels(
+            0,
+            0,
+            self.w,
+            self.h,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelPackData::Slice(Some(buf)),
+        );
+        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
     }
 
     /// Read back as top-down RGBA rows.
@@ -162,6 +181,14 @@ impl Gfx {
         gl.color_mask(true, true, true, true);
         gl.bind_vertex_array(Some(self.vao));
         gl.active_texture(glow::TEXTURE0);
+        // The filter chain leaves sampler objects bound; they'd override our filtering.
+        gl.bind_sampler(0, None);
+    }
+
+    pub unsafe fn delete(&self, gl: &glow::Context) {
+        gl.delete_program(self.crop.program);
+        gl.delete_program(self.blit.program);
+        gl.delete_vertex_array(self.vao);
     }
 
     /// Draw `crop` (normalized, top-down) of the external capture texture into `dst`.

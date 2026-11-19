@@ -29,33 +29,38 @@ data class ShaderParam(
     val value: Float,
 )
 
+/** Lists rather than arrays so equal statuses compare equal and don't redraw the UI. */
 data class EngineStatus(
+    val running: Boolean = true,
     val fps: Float = 0f,
     val frameMs: Float = 0f,
     val captureW: Int = 0,
     val captureH: Int = 0,
-    val content: IntArray? = null,
-    val native: IntArray? = null,
-    val outputRect: IntArray? = null,
+    val content: List<Int>? = null,
+    val native: List<Int>? = null,
+    val outputRect: List<Int>? = null,
     val error: String? = null,
+    val compiling: Boolean = false,
 ) {
     companion object {
         fun parse(json: String?): EngineStatus? {
             if (json == null) return null
-            val o = JSONObject(json)
+            val o = runCatching { JSONObject(json) }.getOrNull() ?: return null
             fun rect(k: String) = o.optJSONObject(k)?.let {
-                intArrayOf(it.getInt("x"), it.getInt("y"), it.getInt("w"), it.getInt("h"))
+                listOf(it.optInt("x"), it.optInt("y"), it.optInt("w"), it.optInt("h"))
             }
             val cap = o.optJSONArray("captureSize")
             return EngineStatus(
-                fps = o.optDouble("fps", 0.0).toFloat(),
-                frameMs = o.optDouble("frameMs", 0.0).toFloat(),
+                running = o.optBoolean("running", true),
+                fps = (o.optDouble("fps", 0.0).takeIf { it.isFinite() } ?: 0.0).toFloat(),
+                frameMs = (o.optDouble("frameMs", 0.0).takeIf { it.isFinite() } ?: 0.0).toFloat(),
                 captureW = cap?.optInt(0) ?: 0,
                 captureH = cap?.optInt(1) ?: 0,
                 content = rect("content"),
-                native = o.optJSONArray("native")?.let { intArrayOf(it.getInt(0), it.getInt(1)) },
+                native = o.optJSONArray("native")?.let { listOf(it.optInt(0), it.optInt(1)) },
                 outputRect = rect("outputRect"),
                 error = if (o.isNull("error")) null else o.optString("error"),
+                compiling = !o.isNull("compiling") && o.has("compiling"),
             )
         }
     }
@@ -82,6 +87,10 @@ data class SessionState(
     val paramsError: String? = null,
     val presetError: String? = null,
     val loadingPreset: Boolean = false,
+    /** Shader passes being compiled, for the loading bar; 0 when unknown. */
+    val compilingPasses: Int = 0,
+    /** When the current compile started (elapsedRealtime), for the loading bar. */
+    val compileStartedAt: Long = 0L,
     val status: EngineStatus? = null,
     val startError: String? = null,
     /** Whether the overlay is drawn over the foreground app right now. */
@@ -103,11 +112,13 @@ object Session {
     private lateinit var motion: MotionSensors
     private lateinit var settings: android.content.SharedPreferences
     private var activeUsesSensors = false
+    private lateinit var appContext: Context
 
     /** Packages that never change the active profile (shade, keyboards). */
     private val transientPackages = setOf("com.android.systemui", "android")
 
     fun init(context: Context) {
+        appContext = context.applicationContext
         store = ProfileStore(context)
         motion = MotionSensors(context)
         settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -129,6 +140,8 @@ object Session {
 
     fun onStartFailed(error: String) = _state.update { it.copy(starting = false, startError = error) }
 
+    fun onAlreadyRunning() = _state.update { it.copy(starting = false) }
+
     /** Android 11 and some vendor ROMs can't keep the overlay out of screen capture. */
     val deviceSupported: Boolean get() = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
 
@@ -148,6 +161,13 @@ object Session {
             while (isActive) {
                 val s = withContext(Dispatchers.Default) { EngineStatus.parse(NativeEngine.nativeStatus()) }
                 _state.update { it.copy(status = s) }
+                if (s != null && !s.running) {
+                    // The render thread died; don't leave a frozen frame over the game.
+                    Log.e(TAG, "renderer stopped: ${s.error}")
+                    com.shaderlay.app.service.CaptureService.stop(appContext)
+                    _state.update { it.copy(startError = s.error ?: "The renderer stopped unexpectedly.") }
+                    break
+                }
                 delay(500)
             }
         }
@@ -229,10 +249,18 @@ object Session {
         val profile = profileFor(_state.value.profileKey)
         NativeEngine.nativeSetConfig(profile.config.toJson().toString())
         if (reloadPreset || profile.preset != appliedPreset) {
-            _state.update { it.copy(loadingPreset = true, presetError = null) }
+            val passes = profile.preset?.let { withContext(Dispatchers.IO) { countPasses(it) } } ?: 0
+            _state.update {
+                it.copy(
+                    loadingPreset = profile.preset != null,
+                    compilingPasses = passes,
+                    compileStartedAt = android.os.SystemClock.elapsedRealtime(),
+                    presetError = null,
+                )
+            }
             val json = withContext(Dispatchers.IO) { NativeEngine.nativeLoadPreset(profile.preset) }
             appliedPreset = profile.preset
-            val o = JSONObject(json)
+            val o = runCatching { JSONObject(json) }.getOrElse { JSONObject().put("error", "bad reply") }
             val err = o.optString("error").ifEmpty { null }
             if (err != null) Log.w(TAG, "preset failed: $err")
             activeUsesSensors = o.optBoolean("usesSensors", false)
@@ -258,25 +286,29 @@ object Session {
         }
         scope.launch {
             val json = withContext(Dispatchers.IO) { NativeEngine.nativePresetParams(preset) } ?: return@launch
-            val o = JSONObject(json)
+            val o = runCatching { JSONObject(json) }.getOrNull() ?: return@launch
             if (_state.value.profile.preset != preset) return@launch
             if (o.has("error")) {
                 _state.update { it.copy(params = emptyList(), paramsError = o.getString("error"), editingUsesSensors = false) }
                 return@launch
             }
             val overrides = profile.paramsFor(preset)
-            val arr = o.getJSONArray("params")
-            val params = (0 until arr.length()).map { i ->
-                val p = arr.getJSONObject(i)
-                val id = p.getString("id")
+            val arr = o.optJSONArray("params") ?: return@launch
+            // Values can be missing or not finite in odd presets; fall back rather than crash.
+            fun num(p: JSONObject, k: String, fallback: Double) =
+                p.optDouble(k, fallback).takeIf { it.isFinite() }?.toFloat() ?: fallback.toFloat()
+            val params = (0 until arr.length()).mapNotNull { i ->
+                val p = arr.optJSONObject(i) ?: return@mapNotNull null
+                val id = p.optString("id").ifEmpty { return@mapNotNull null }
+                val initial = num(p, "initial", 0.0)
                 ShaderParam(
                     id = id,
-                    description = p.getString("description"),
-                    initial = p.getDouble("initial").toFloat(),
-                    minimum = p.getDouble("minimum").toFloat(),
-                    maximum = p.getDouble("maximum").toFloat(),
-                    step = p.getDouble("step").toFloat(),
-                    value = overrides[id] ?: p.getDouble("initial").toFloat(),
+                    description = p.optString("description", id),
+                    initial = initial,
+                    minimum = num(p, "minimum", 0.0),
+                    maximum = num(p, "maximum", 0.0),
+                    step = num(p, "step", 0.0),
+                    value = overrides[id] ?: initial,
                 )
             }
             _state.update {
@@ -351,6 +383,15 @@ object Session {
         }
         edit(ProfileStore.DEFAULT)
     }
+
+    /** The `shaders = N` count from a .slangp, for the loading bar; 0 if it can't be read. */
+    private fun countPasses(path: String): Int = runCatching {
+        java.io.File(path).useLines { lines ->
+            lines.map { it.substringBefore('#').trim() }
+                .firstOrNull { it.startsWith("shaders") && it.contains('=') }
+                ?.substringAfter('=')?.trim()?.trim('"')?.toIntOrNull()
+        } ?: 0
+    }.getOrDefault(0)
 
     private const val UNSET = "\u0000unset"
     private const val KEY_NEUTRAL = "neutral_mode"

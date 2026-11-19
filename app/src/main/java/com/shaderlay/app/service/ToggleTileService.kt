@@ -25,10 +25,8 @@ class ToggleTileService : TileService() {
                 startActivityAndCollapse(intent)
             }
         }
-        qsTile?.let {
-            it.state = if (CaptureService.running) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
-            it.updateTile()
-        }
+        // Show the real state; it updates again when the panel next opens.
+        refresh()
     }
 
     private fun refresh() {

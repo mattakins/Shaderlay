@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -339,6 +340,56 @@ private fun prettyCategory(p: Preset): String {
     return if (p.source == Source.Bundled) c else "${p.source.label} · $c"
 }
 
+/**
+ * Shown while a shader compiles. Compiling has no measurable progress, so the bar sweeps;
+ * the line under it says how much work it is and how long it's taken.
+ */
+@Composable
+private fun CompileBar(state: SessionState) {
+    AnimatedVisibility(
+        state.loadingPreset,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+    ) {
+        var seconds by remember(state.compileStartedAt) { mutableIntStateOf(0) }
+        LaunchedEffect(state.compileStartedAt) {
+            while (true) {
+                seconds = ((android.os.SystemClock.elapsedRealtime() - state.compileStartedAt) / 1000).toInt()
+                delay(250)
+            }
+        }
+        val sweep = androidx.compose.animation.core.rememberInfiniteTransition(label = "compile")
+        val x by sweep.animateFloat(
+            initialValue = -0.35f,
+            targetValue = 1f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable<Float>(
+                tween(1100, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            ),
+            label = "x",
+        )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(4.dp).clip(Shapes.pill).background(Ink.raised)) {
+                val w = size.width * 0.35f
+                drawRoundRect(
+                    Ink.text,
+                    topLeft = Offset(x * size.width, 0f),
+                    size = Size(w, size.height),
+                    cornerRadius = CornerRadius(size.height / 2),
+                )
+            }
+            val passes = state.compilingPasses
+            Text(
+                buildString {
+                    append(if (passes > 0) "Compiling $passes pass${if (passes == 1) "" else "es"}" else "Compiling shader")
+                    if (seconds > 0) append(" · ${seconds}s")
+                    if (seconds >= 4) append(" · the game shows unshaded meanwhile")
+                },
+                style = Type.small,
+            )
+        }
+    }
+}
+
 /** The screen's question: what is shading my game, and where is the game? */
 @Composable
 private fun NowShading(state: SessionState, presets: List<Preset>, compact: Boolean) {
@@ -357,10 +408,8 @@ private fun NowShading(state: SessionState, presets: List<Preset>, compact: Bool
                     style = Type.small,
                 )
             }
-            AnimatedVisibility(state.loadingPreset, enter = fadeIn(), exit = fadeOut()) {
-                Text("Compiling…", style = Type.small)
-            }
         }
+        CompileBar(state)
         if (compact) {
             // Side by side, so the diagram doesn't push everything else off a small screen.
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -705,6 +754,7 @@ private fun PresetList(state: SessionState, library: ShaderLibrary) {
         if (q.isEmpty()) presets else presets.filter { q in it.name.lowercase() || q in it.category.lowercase() }
     }
     Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
+        CompileBar(state)
         SearchField(query, "Search ${presets.size} shaders") { query = it }
         Spacer(Modifier.height(6.dp))
         LazyColumn(Modifier.fillMaxSize()) {

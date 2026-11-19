@@ -4,7 +4,7 @@ mod egl;
 mod engine;
 mod gfx;
 
-use engine::{Cmd, Config, Handle};
+use engine::{Client, Cmd, Config, Handle};
 use jni::objects::{JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jobject, jstring, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
@@ -14,8 +14,11 @@ use std::sync::Mutex;
 
 static ENGINE: Mutex<Option<Handle>> = Mutex::new(None);
 
-fn with_engine<T>(f: impl FnOnce(&Handle) -> T) -> Option<T> {
-    ENGINE.lock().unwrap().as_ref().map(f)
+/// Run `f` with a client for the render thread. The global lock is held only long enough to
+/// clone the client, never while waiting on the render thread.
+fn with_engine<T>(f: impl FnOnce(&Client) -> T) -> Option<T> {
+    let client = ENGINE.lock().unwrap().as_ref().map(|h| h.client.clone())?;
+    Some(f(&client))
 }
 
 fn jstr(env: &mut JNIEnv, s: &JString) -> Option<String> {
@@ -47,9 +50,9 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeInit(
             .with_tag("ShaderlayEngine"),
     );
     if let Some(dir) = jstr(&mut env, &cache_dir) {
-        // librashader resolves its cache through XDG paths.
+        // librashader resolves its cache through XDG paths. Set once at startup, before any
+        // engine thread exists.
         std::env::set_var("XDG_CACHE_HOME", &dir);
-        std::env::set_var("HOME", &dir);
     }
     std::panic::set_hook(Box::new(|info| log::error!("panic: {info}")));
 }
@@ -150,11 +153,14 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeSetSenso
         return;
     }
     with_engine(|h| {
-        *h.sensors.lock().unwrap() = engine::Sensors {
-            accelerometer: [v[0], v[1], v[2]],
-            gyroscope: [v[3], v[4], v[5]],
-            accelerometer_rest: [v[6], v[7], v[8]],
-        };
+        // Never wait on the render thread from the sensor callback; a skipped reading is fine.
+        if let Ok(mut s) = h.sensors.try_lock() {
+            *s = engine::Sensors {
+                accelerometer: [v[0], v[1], v[2]],
+                gyroscope: [v[3], v[4], v[5]],
+                accelerometer_rest: [v[6], v[7], v[8]],
+            };
+        }
     });
 }
 

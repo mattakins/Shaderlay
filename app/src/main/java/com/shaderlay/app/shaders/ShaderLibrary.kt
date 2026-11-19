@@ -106,7 +106,7 @@ class ShaderLibrary(private val context: Context) {
                     val name = e.name.substringAfter('/', "")
                     if (name.isEmpty()) continue
                     val out = File(tmp, "slang-shaders/$name")
-                    if (!out.canonicalPath.startsWith(base)) continue
+                    if (!out.canonicalPath.startsWith(base + File.separator)) continue
                     if (e.isDirectory) out.mkdirs() else {
                         out.parentFile?.mkdirs()
                         out.outputStream().use { zip.copyTo(it) }
@@ -134,24 +134,37 @@ class ShaderLibrary(private val context: Context) {
     /** Copy a user-picked folder (e.g. RetroArch's shaders folder) into app storage. */
     suspend fun importFolder(tree: Uri): String? = withContext(Dispatchers.IO) {
         val doc = DocumentFile.fromTreeUri(context, tree) ?: return@withContext "Couldn't open that folder"
-        val name = (doc.name ?: "folder").replace(Regex("[^A-Za-z0-9._ -]"), "_")
+        val name = safeName(doc.name ?: "folder") ?: "folder"
         val dest = File(importedDir, name)
+        importedDir.mkdirs()
+        val base = dest.canonicalPath + File.separator
         dest.deleteRecursively()
         var count = 0
-        fun copy(d: DocumentFile, to: File) {
+        var total = 0L
+        fun copy(d: DocumentFile, to: File, depth: Int) {
+            if (depth > MAX_DEPTH) return
             to.mkdirs()
             d.listFiles().forEach { c ->
-                val n = c.name ?: return@forEach
-                if (c.isDirectory) copy(c, File(to, n))
-                else context.contentResolver.openInputStream(c.uri)?.use { input ->
-                    File(to, n).outputStream().use { input.copyTo(it) }
-                    count++
+                // Names come from the storage provider; never let one leave the folder.
+                val n = safeName(c.name ?: return@forEach) ?: return@forEach
+                val target = File(to, n)
+                if (!target.canonicalPath.startsWith(base)) return@forEach
+                if (c.isDirectory) {
+                    copy(c, target, depth + 1)
+                } else if (target.extension.lowercase() in SHADER_FILES) {
+                    total += c.length()
+                    if (total > MAX_IMPORT_BYTES) throw IllegalStateException("folder is over ${MAX_IMPORT_BYTES / 1_000_000} MB of shader files")
+                    context.contentResolver.openInputStream(c.uri)?.use { input ->
+                        target.outputStream().use { input.copyTo(it) }
+                        count++
+                    }
                 }
             }
         }
         try {
-            copy(doc, dest)
+            copy(doc, dest, 0)
         } catch (e: Exception) {
+            dest.deleteRecursively()
             return@withContext "Import failed: ${e.message}"
         }
         rescan()
@@ -161,8 +174,14 @@ class ShaderLibrary(private val context: Context) {
     }
 
     suspend fun removeImported(name: String) = withContext(Dispatchers.IO) {
-        File(importedDir, name).deleteRecursively()
+        safeName(name)?.let { File(importedDir, it).deleteRecursively() }
         rescan()
+    }
+
+    /** A single path segment that can't escape its folder, or null. */
+    private fun safeName(raw: String): String? {
+        val n = raw.replace(Regex("[^A-Za-z0-9._ ()+-]"), "_").trim()
+        return n.takeUnless { it.isEmpty() || it == "." || it == ".." }
     }
 
     fun importedFolders(): List<String> = importedDir.listFiles()?.map { it.name }?.sorted().orEmpty()
@@ -170,6 +189,11 @@ class ShaderLibrary(private val context: Context) {
     companion object {
         private const val TAG = "ShaderLibrary"
         private const val MARKER = ".installed"
+        private const val MAX_DEPTH = 12
+        private const val MAX_IMPORT_BYTES = 300_000_000L
+
+        /** Files a slang preset can reference: presets, shader sources, includes, LUT images. */
+        private val SHADER_FILES = setOf("slangp", "slang", "inc", "h", "glsl", "png", "jpg", "jpeg", "bmp", "tga")
         const val REPO_ZIP = "https://github.com/libretro/slang-shaders/archive/refs/heads/master.zip"
     }
 }

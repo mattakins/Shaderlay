@@ -19,6 +19,7 @@ import android.util.Log
 import android.view.Display
 import com.shaderlay.app.R
 import com.shaderlay.app.core.Session
+import com.shaderlay.app.engine.EngineThread
 import com.shaderlay.app.engine.NativeEngine
 import com.shaderlay.app.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +57,11 @@ class CaptureService : Service() {
             return START_NOT_STICKY
         }
         startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-        if (projection != null) return START_NOT_STICKY
+        if (projection != null) {
+            // Already running (e.g. a second Start); clear the starting state.
+            Session.onAlreadyRunning()
+            return START_NOT_STICKY
+        }
 
         val code = intent?.getIntExtra(EXTRA_CODE, 0) ?: 0
         @Suppress("DEPRECATION")
@@ -79,17 +84,28 @@ class CaptureService : Service() {
         }, main)
         projection = mp
 
-        NativeEngine.nativeStart()?.let {
-            fail("Renderer failed to start: $it")
-            return START_NOT_STICKY
-        }
         val (w, h) = displaySize()
-        val surface = NativeEngine.nativeCaptureSurface(w, h)
-        if (surface == null) {
-            fail("Couldn't create the capture buffer")
-            return START_NOT_STICKY
-        }
         size = w to h
+        // Start on the engine thread so it's ordered after any stop still in progress.
+        EngineThread.post {
+            val startError = NativeEngine.nativeStart()
+            val surface = if (startError == null) NativeEngine.nativeCaptureSurface(w, h) else null
+            main.post {
+                if (projection !== mp) {
+                    surface?.release()
+                    return@post
+                }
+                when {
+                    startError != null -> fail("Renderer failed to start: $startError")
+                    surface == null -> fail("Couldn't create the capture buffer")
+                    else -> onEngineReady(mp, surface, w, h)
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun onEngineReady(mp: MediaProjection, surface: android.view.Surface, w: Int, h: Int) {
         display = mp.createVirtualDisplay(
             "Shaderlay", w, h, resources.displayMetrics.densityDpi,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, main,
@@ -104,7 +120,6 @@ class CaptureService : Service() {
                 getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(tilt))
             }
         }
-        return START_NOT_STICKY
     }
 
     private fun displaySize(): Pair<Int, Int> {
@@ -120,10 +135,17 @@ class CaptureService : Service() {
         val (w, h) = displaySize()
         if (w to h == size) return
         Log.i(TAG, "display resized to ${w}x$h")
-        val surface = NativeEngine.nativeCaptureSurface(w, h) ?: return
-        vd.resize(w, h, resources.displayMetrics.densityDpi)
-        vd.surface = surface
         size = w to h
+        EngineThread.post {
+            val surface = NativeEngine.nativeCaptureSurface(w, h) ?: return@post
+            main.post {
+                if (display !== vd) return@post
+                vd.resize(w, h, resources.displayMetrics.densityDpi)
+                val old = vd.surface
+                vd.surface = surface
+                old?.release()
+            }
+        }
     }
 
     private fun fail(message: String) {
@@ -140,7 +162,8 @@ class CaptureService : Service() {
         display?.release()
         display = null
         OverlayService.instance?.detachOutput()
-        NativeEngine.nativeStop()
+        // Stopping joins the render thread, which may be mid-compile; never on the main thread.
+        EngineThread.post { NativeEngine.nativeStop() }
         projection?.stop()
         projection = null
         super.onDestroy()

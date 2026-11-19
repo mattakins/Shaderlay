@@ -19,7 +19,8 @@ object CaptureExclusion {
 
     private fun unlock() {
         if (unlocked) return
-        unlocked = runCatching { HiddenApiBypass.addHiddenApiExemptions("") }.getOrDefault(false)
+        // Only the view and SurfaceControl classes we reflect on.
+        unlocked = runCatching { HiddenApiBypass.addHiddenApiExemptions("Landroid/view/") }.getOrDefault(false)
     }
 
     val supported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
