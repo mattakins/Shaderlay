@@ -193,15 +193,21 @@ private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean) {
 /** The product mark: a screen with three scanlines in phosphor. */
 @Composable
 private fun Mark() {
-    Canvas(Modifier.size(22.dp)) {
+    // A small CRT: a rounded 4:3 screen outlined in phosphor with faint scanlines inside.
+    // Drawn as an outline so it doesn't read as a menu button.
+    Canvas(Modifier.size(width = 24.dp, height = 20.dp)) {
+        val stroke = 1.6.dp.toPx()
+        val inset = stroke / 2
+        val screen = Size(size.width - stroke, size.height - stroke)
         val r = CornerRadius(5.dp.toPx())
-        drawRoundRect(Ink.raised, cornerRadius = r)
-        val pad = 5.dp.toPx()
-        val h = 2.dp.toPx()
-        for (i in 0..2) {
-            val y = pad + i * (size.height - 2 * pad - h) / 2
-            drawRect(Ink.phosphor, Offset(pad, y), Size(size.width - 2 * pad, h))
+        drawRoundRect(Ink.phosphorDim, Offset(inset, inset), screen, r)
+        val step = 3.dp.toPx()
+        var y = inset + step
+        while (y < size.height - step) {
+            drawRect(Ink.phosphor.copy(alpha = 0.35f), Offset(inset + 3.dp.toPx(), y), Size(screen.width - 6.dp.toPx(), 1f))
+            y += step
         }
+        drawRoundRect(Ink.phosphor, Offset(inset, inset), screen, r, style = Stroke(stroke))
     }
 }
 
