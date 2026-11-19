@@ -16,26 +16,26 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -49,13 +49,13 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,8 +69,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.shaderlay.app.core.AreaConfig
-import com.shaderlay.app.core.EngineStatus
 import com.shaderlay.app.core.NeutralMode
 import com.shaderlay.app.core.ProfileStore
 import com.shaderlay.app.core.Session
@@ -86,6 +86,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private const val TAB_NOW = "Now"
+private const val TAB_SHADERS = "Shaders"
+private const val TAB_PARAMS = "Parameters"
+private const val TAB_APPS = "Apps"
+private const val TAB_LIBRARY = "Library"
 
 @Composable
 fun ShaderlayScreen(
@@ -100,6 +108,7 @@ fun ShaderlayScreen(
     val a11y by accessibilityOn.collectAsStateWithLifecycle()
     val message by messages.collectAsStateWithLifecycle()
     val presets by library.presets.collectAsStateWithLifecycle()
+    var tab by rememberSaveable { mutableStateOf(TAB_SHADERS) }
 
     LaunchedEffect(message) {
         if (message != null && !message!!.endsWith("…")) {
@@ -109,40 +118,35 @@ fun ShaderlayScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Ink.ground)) {
-        BoxWithConstraints(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
-            // Two panes on wide screens (RP5, Odin); one pane with tabs on small or 4:3 ones
-            // (Pocket Classic, Pocket Vert), where two panes would each be too narrow to use.
-            val wide = maxWidth >= 720.dp && maxHeight >= 340.dp
-            val compactBar = maxWidth < 480.dp
+        BoxWithConstraints(Modifier.safeDrawingPadding()) {
+            // Two columns on landscape screens (RP5, Odin, 4:3 landscape handhelds); tabs on
+            // portrait ones (Pocket Classic, Pocket Vert), where columns would be too narrow.
+            val wide = maxWidth >= 600.dp && maxWidth >= maxHeight
+            val small = maxWidth < 480.dp
+            val gutter = if (wide) 28.dp else 18.dp
+            val previewMax = (maxHeight.value * if (wide) 0.68f else 0.42f).roundToInt()
+            val ready = Session.deviceSupported && (a11y || state.overlayConnected)
             val overview: @Composable (Modifier) -> Unit = { m ->
-                Column(m.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    if (!Session.deviceSupported) {
-                        Panel {
-                            Text("Needs Android 12 or newer", style = Type.section)
-                            Text(
-                                "Shaderlay keeps its overlay out of screen capture with a feature Android 11 doesn't have. " +
-                                    "Without it, the shader would shade its own output.",
-                                style = Type.body.copy(color = Ink.muted),
-                            )
-                        }
-                    }
-                    SetupCard(Session.deviceSupported && !a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
-                    NowShading(state, presets, compact = !wide)
-                    AppProfileCard(state)
-                    PlacementCard(state.profile.config)
-                    ScreenshotCard(state)
-                    Spacer(Modifier.height(2.dp))
-                }
+                Overview(m, state, presets, a11y, previewMax, !wide, onOpenAccessibility, onOpenAppInfo) { tab = TAB_APPS }
             }
-            Column {
-                TopBar(state, ready = Session.deviceSupported && (a11y || state.overlayConnected), compact = compactBar)
+            Column(Modifier.padding(horizontal = gutter)) {
+                TopBar(state, ready, compact = small)
                 if (wide) {
-                    Row(Modifier.fillMaxSize().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        overview(Modifier.weight(0.45f).fillMaxHeight())
-                        BrowserPane(Modifier.weight(0.55f).fillMaxHeight(), state, library, onImportFolder, messages, null)
+                    if (tab == TAB_NOW) tab = TAB_SHADERS
+                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
+                        overview(Modifier.weight(0.46f).fillMaxHeight())
+                        BrowserPane(
+                            Modifier.weight(0.54f).fillMaxHeight(),
+                            listOf(TAB_SHADERS, TAB_PARAMS, TAB_APPS, TAB_LIBRARY),
+                            tab, { tab = it }, state, library, onImportFolder, messages, null,
+                        )
                     }
                 } else {
-                    BrowserPane(Modifier.fillMaxSize().padding(bottom = 12.dp), state, library, onImportFolder, messages, overview)
+                    BrowserPane(
+                        Modifier.fillMaxSize(),
+                        listOf(TAB_NOW, TAB_SHADERS, TAB_PARAMS, TAB_APPS, TAB_LIBRARY),
+                        tab, { tab = it }, state, library, onImportFolder, messages, overview,
+                    )
                 }
             }
         }
@@ -166,40 +170,29 @@ fun ShaderlayScreen(
 @Composable
 private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean) {
     val context = LocalContext.current
-    Row(Modifier.fillMaxWidth().height(if (compact) 52.dp else 56.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(if (compact) 60.dp else 68.dp), verticalAlignment = Alignment.CenterVertically) {
         Mark()
         if (!compact) {
-            Spacer(Modifier.width(10.dp))
-            Text("Shaderlay", style = Type.section.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(600)))
+            Spacer(Modifier.width(12.dp))
+            Text("Shaderlay", style = Type.section)
         }
-        Spacer(Modifier.width(if (compact) 4.dp else 18.dp))
-        Box(Modifier.widthIn(max = if (compact) 150.dp else 260.dp)) { ProfileSwitcher(state) }
+        Spacer(Modifier.width(if (compact) 6.dp else 20.dp))
+        Box(Modifier.widthIn(max = if (compact) 150.dp else 280.dp)) { ProfileSwitcher(state) }
         Spacer(Modifier.weight(1f))
-        LiveStatus(state)
-        Spacer(Modifier.width(if (compact) 10.dp else 14.dp))
-        PrimaryPill(
-            text = when {
-                state.starting -> "Starting…"
-                state.running -> "Stop"
-                else -> "Start"
-            },
-            enabled = ready && !state.starting,
-        ) {
+        PowerToggle(on = state.running, starting = state.starting, enabled = ready && !state.starting, compact = compact) {
             if (state.running) CaptureService.stop(context) else ProjectionActivity.launch(context)
         }
     }
 }
 
-/** The product mark: a screen with three scanlines in phosphor. */
+/** The product mark: a small CRT outlined in phosphor, with scanlines inside. */
 @Composable
 private fun Mark() {
-    // A small CRT: a rounded 4:3 screen outlined in phosphor with faint scanlines inside.
-    // Drawn as an outline so it doesn't read as a menu button.
-    Canvas(Modifier.size(width = 24.dp, height = 20.dp)) {
-        val stroke = 1.6.dp.toPx()
+    Canvas(Modifier.size(width = 28.dp, height = 23.dp)) {
+        val stroke = 1.8.dp.toPx()
         val inset = stroke / 2
         val screen = Size(size.width - stroke, size.height - stroke)
-        val r = CornerRadius(5.dp.toPx())
+        val r = CornerRadius(6.dp.toPx())
         drawRoundRect(Ink.phosphorDim, Offset(inset, inset), screen, r)
         val step = 3.dp.toPx()
         var y = inset + step
@@ -228,7 +221,8 @@ private fun ProfileSwitcher(state: SessionState) {
     fun label(key: String) = if (key == ProfileStore.DEFAULT) "All apps" else appLabel(context, key)
     Box {
         Row(
-            Modifier.focusRing().clip(Shapes.pill).clickable { open = true }.padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.focusRing().clip(Shapes.pill).background(Ink.surface).clickable { open = true }
+                .height(40.dp).padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(label(state.editingKey), style = Type.bodyMedium.copy(color = Ink.nav), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -244,23 +238,10 @@ private fun ProfileSwitcher(state: SessionState) {
             val last = state.lastAppPackage
             if (last != null && last !in keys && isLaunchable(context, last)) {
                 DropdownMenuItem(
-                    text = { Text("New profile for ${appLabel(context, last)}", style = Type.body) },
+                    text = { Text("Own settings for ${appLabel(context, last)}", style = Type.body) },
                     onClick = { open = false; Session.createAppProfile(last) },
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun LiveStatus(state: SessionState) {
-    val dot by animateColorAsState(if (state.running) Ink.phosphor else Ink.control, label = "dot")
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-        Spacer(Modifier.width(8.dp))
-        // No frame rate: the overlay is hidden on this screen, so it would always read low.
-        Crossfade(state.running, label = "status") { on ->
-            Text(if (on) "On" else "Off", style = Type.figure.copy(color = Ink.muted))
         }
     }
 }
@@ -272,7 +253,7 @@ private fun PrimaryPill(text: String, enabled: Boolean = true, onClick: () -> Un
     Box(
         Modifier.focusRing().clip(Shapes.pill).background(bg)
             .clickable(enabled = enabled, onClick = onClick)
-            .height(36.dp).padding(horizontal = 20.dp),
+            .height(42.dp).padding(horizontal = 22.dp),
         contentAlignment = Alignment.Center,
     ) {
         Crossfade(text, label = "ptext") { Text(it, style = Type.bodyMedium.copy(color = fg)) }
@@ -284,7 +265,7 @@ private fun SecondaryPill(text: String, enabled: Boolean = true, onClick: () -> 
     Box(
         Modifier.focusRing().clip(Shapes.pill).background(Ink.raised)
             .clickable(enabled = enabled, onClick = onClick)
-            .height(36.dp).padding(horizontal = 18.dp),
+            .height(42.dp).padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(text, style = Type.bodyMedium.copy(color = if (enabled) Ink.text else Ink.faint))
@@ -296,25 +277,59 @@ private fun TextAction(text: String, color: Color = Ink.muted, onClick: () -> Un
     Text(
         text,
         style = Type.bodyMedium.copy(color = color),
-        modifier = Modifier.focusRing().clip(Shapes.pill).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
+        modifier = Modifier.focusRing().clip(Shapes.pill).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 10.dp),
     )
 }
 
+/** A titled group of controls. No box around it: space and the title do the separating. */
 @Composable
-private fun Panel(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    Column(
-        modifier.fillMaxWidth().clip(Shapes.card).background(Ink.surface).animateContentSize().padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) { content() }
+private fun Section(title: String?, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        if (title != null) Text(title, style = Type.section)
+        content()
+    }
 }
 
 // ---- Left column ----
 
 @Composable
-private fun SetupCard(visible: Boolean, onOpenAccessibility: () -> Unit, onOpenAppInfo: () -> Unit) {
+private fun Overview(
+    modifier: Modifier,
+    state: SessionState,
+    presets: List<Preset>,
+    a11y: Boolean,
+    previewMax: Int,
+    stacked: Boolean,
+    onOpenAccessibility: () -> Unit,
+    onOpenAppInfo: () -> Unit,
+    onRules: () -> Unit,
+) {
+    Column(
+        modifier.verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(40.dp),
+    ) {
+        if (!Session.deviceSupported) {
+            Section("Needs Android 12 or newer") {
+                Text(
+                    "Shaderlay keeps its overlay out of screen capture with a feature Android 11 doesn't have. " +
+                        "Without it, the shader would shade its own output.",
+                    style = Type.body.copy(color = Ink.muted),
+                )
+            }
+        }
+        SetupSection(Session.deviceSupported && !a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
+        NowShading(state, presets, previewMax, stacked)
+        RulesSummary(state, onRules)
+        AppProfileSection(state)
+        PlacementSection(state.profile.config)
+        ScreenshotSection(state)
+    }
+}
+
+@Composable
+private fun SetupSection(visible: Boolean, onOpenAccessibility: () -> Unit, onOpenAppInfo: () -> Unit) {
     AnimatedVisibility(visible, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-        Panel {
-            Text("Turn on Shaderlay in Accessibility", style = Type.section)
+        Section("Turn on Shaderlay in Accessibility") {
             Text(
                 "It draws the shader above your games and lets touches through. Shaderlay doesn't read the screen's text or your input.",
                 style = Type.body.copy(color = Ink.muted),
@@ -327,15 +342,18 @@ private fun SetupCard(visible: Boolean, onOpenAccessibility: () -> Unit, onOpenA
     }
 }
 
+private fun prettySegment(part: String): String = when (part) {
+    "crt" -> "CRT"
+    "ntsc" -> "NTSC"
+    "pal" -> "PAL"
+    "vhs" -> "VHS"
+    "hdr" -> "HDR"
+    "." -> "Basic"
+    else -> part.replace('-', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
+}
+
 private fun prettyCategory(p: Preset): String {
-    val c = p.category.split('/').joinToString(" · ") { part ->
-        when (part) {
-            "crt" -> "CRT"
-            "ntsc" -> "NTSC"
-            "." -> "Basic"
-            else -> part.replace('-', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
-        }
-    }
+    val c = p.category.split('/').joinToString(" · ") { prettySegment(it) }
     return if (p.source == Source.Bundled) c else "${p.source.label} · $c"
 }
 
@@ -389,38 +407,36 @@ private fun CompileBar(state: SessionState) {
     }
 }
 
-/** The screen's question: what is shading my game, and where is the game? */
+/** The screen's question: what is shading my games, and what does it look like? */
 @Composable
-private fun NowShading(state: SessionState, presets: List<Preset>, compact: Boolean) {
+private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: Int, stacked: Boolean) {
     val preset = presets.firstOrNull { it.path == state.profile.preset }
     val name = preset?.name ?: state.profile.preset?.let { File(it).nameWithoutExtension } ?: "No shader"
-    Panel {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Column(Modifier.weight(1f)) {
-                Crossfade(name, label = "name") { Text(it, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                Text(
-                    when {
-                        preset != null -> prettyCategory(preset)
-                        state.profile.preset == null -> "Pick one from the list"
-                        else -> "Preset file missing"
-                    },
-                    style = Type.small,
-                )
-            }
+    Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column {
+            Crossfade(name, label = "name") { Text(it, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            Text(
+                when {
+                    preset != null -> prettyCategory(preset)
+                    state.profile.preset == null -> "Pick one from the list"
+                    else -> "Preset file missing"
+                },
+                style = Type.small,
+            )
         }
         CompileBar(state)
-        if (compact) {
-            // Side by side, so the preview doesn't push everything else off a small screen.
-            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(0.5f)) { ShaderPreview(140) }
-                Box(Modifier.weight(0.5f)) { AreaFacts(state) }
+        if (stacked) {
+            // Narrow portrait screens: the facts sit beside the preview rather than under it.
+            Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Top) {
+                Box(Modifier.weight(0.62f)) { ShaderPreview(previewMax) }
+                Box(Modifier.weight(0.38f)) { GameFacts(state, stacked = true) }
             }
         } else {
-            ShaderPreview(240)
-            AreaFacts(state)
+            ShaderPreview(previewMax)
+            GameFacts(state, stacked = false)
         }
         AnimatedVisibility(state.editingUsesSensors, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Reacts to tilt", style = Type.bodyMedium)
@@ -447,75 +463,117 @@ private fun NowShading(state: SessionState, presets: List<Preset>, compact: Bool
             Text(
                 err.orEmpty(),
                 style = Type.small.copy(color = Ink.negative),
-                modifier = Modifier.clip(Shapes.inner).background(Ink.negativeBg).padding(10.dp),
+                modifier = Modifier.clip(Shapes.inner).background(Ink.negativeBg).padding(12.dp),
             )
         }
     }
 }
 
+/** "7×" for a whole-number scale, "7.5×" otherwise. */
+private fun scaleText(onScreen: Int, original: Int): String {
+    if (original <= 0) return "—"
+    val k = onScreen.toFloat() / original
+    return if (abs(k - k.roundToInt()) < 0.05f) "${k.roundToInt()}×" else String.format(Locale.US, "%.1f×", k)
+}
+
+/** What the engine found on screen: the game's size, its original size and the scale between. */
 @Composable
-private fun AreaFacts(state: SessionState) {
-    val s = state.status
+private fun GameFacts(state: SessionState, stacked: Boolean) {
+    // On this screen the overlay is hidden and no game is visible, so show the last one measured.
+    val past = state.uiVisible && state.lastGame != null
+    val s = if (past) state.lastGame else state.status
     val c = s?.content
     val n = s?.native
-    val o = s?.outputRect
+    val measured = (state.running || past) && c != null && n != null
+    val game = if (measured) "${c!![2]} × ${c[3]}" else "—"
+    val original = if (measured) (if (s!!.nativeEstimated) "~" else "") + "${n!![0]} × ${n[1]}" else "—"
+    val scale = if (measured && !s!!.nativeEstimated) {
+        val sx = scaleText(c!![2], n!![0])
+        val sy = scaleText(c[3], n[1])
+        if (sx == sy) sx else "$sx $sy"
+    } else {
+        "—"
+    }
     @Composable
-    fun fact(label: String, value: String) {
-        Row(Modifier.fillMaxWidth()) {
-            Text(label, style = Type.body.copy(color = Ink.muted), modifier = Modifier.weight(1f))
-            Text(value, style = Type.figure)
+    fun Fact(modifier: Modifier, label: String, value: String) {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(label, style = Type.small)
+            Crossfade(value, label = label) { Text(it, style = Type.stat.copy(color = if (it == "—") Ink.faint else Ink.text), maxLines = 1) }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (!state.running || c == null || n == null) {
-            fact("Game", "—")
-            fact("Original", "—")
-            Text(
-                if (state.running) "Looking for the game…" else "Start Shaderlay and open a game to find it.",
-                style = Type.small,
-            )
+    Column(verticalArrangement = Arrangement.spacedBy(if (stacked) 14.dp else 8.dp)) {
+        if (stacked) {
+            Fact(Modifier, "Game on screen", game)
+            Fact(Modifier, "Original", original)
+            Fact(Modifier, "Scale", scale)
         } else {
-            val kx = if (n[0] > 0) c[2] / n[0] else 1
-            val ky = if (n[1] > 0) c[3] / n[1] else 1
-            fact("Game", "${c[2]} × ${c[3]}")
-            if (s.nativeEstimated) {
-                fact("Original", "about ${n[0]} × ${n[1]}")
-                Text("Couldn't measure this image, so the shader gets a retro-sized estimate.", style = Type.small)
-            } else {
-                fact("Original", "${n[0]} × ${n[1]}" + if (kx > 1 || ky > 1) "  ·  ${if (kx == ky) "$kx×" else "$kx×$ky"}" else "")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Fact(Modifier.weight(1.2f), "Game on screen", game)
+                Fact(Modifier.weight(1.2f), "Original", original)
+                Fact(Modifier.weight(0.8f), "Scale", scale)
             }
-            if (o != null && (o[2] != c[2] || o[3] != c[3])) fact("Shaded", "${o[2]} × ${o[3]}")
+        }
+        val note = when {
+            past && s!!.nativeEstimated -> "From the last game. Its size couldn't be measured, so the shader got a retro-sized estimate."
+            past -> "From the last game you played."
+            !state.running -> "Switch Shaderlay on and open a game to measure it."
+            state.uiVisible -> "Measured once a game is on screen."
+            c == null || n == null -> "Looking for the game…"
+            s.nativeEstimated -> "Couldn't measure this image, so the shader gets a retro-sized estimate."
+            else -> null
+        }
+        AnimatedVisibility(note != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Text(note.orEmpty(), style = Type.small)
         }
     }
 }
 
 @Composable
-private fun AppProfileCard(state: SessionState) {
+private fun RulesSummary(state: SessionState, onRules: () -> Unit) {
+    val r = state.rules
+    Section("Where it shades") {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Crossfade(
+                when {
+                    r.onlyPicked && r.picked.isEmpty() -> "Only apps you pick. None picked yet."
+                    r.onlyPicked -> "Only the ${r.picked.size} app${if (r.picked.size == 1) "" else "s"} you picked."
+                    r.skipped.isEmpty() -> "Every app, including ones you install later."
+                    else -> "Every app except ${r.skipped.size}."
+                },
+                label = "rules",
+                modifier = Modifier.weight(1f),
+            ) { Text(it, style = Type.body) }
+            TextAction("Choose apps", Ink.text, onRules)
+        }
+    }
+}
+
+@Composable
+private fun AppProfileSection(state: SessionState) {
     val context = LocalContext.current
     AnimatedVisibility(
         state.editingKey != ProfileStore.DEFAULT,
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut(),
     ) {
-        Panel {
-            Text(appLabel(context, state.editingKey), style = Type.section)
-            ToggleRow("Shade this app", "Off leaves this app untouched.", state.profile.enabled) { Session.setEnabled(it) }
+        Section(appLabel(context, state.editingKey)) {
+            Text("The shader and placement here apply only in this app.", style = Type.body.copy(color = Ink.muted))
             Row {
                 TextAction("Back to All apps") { Session.edit(ProfileStore.DEFAULT) }
                 Spacer(Modifier.weight(1f))
-                TextAction("Delete profile", Ink.negative) { Session.deleteAppProfile(state.editingKey) }
+                TextAction("Delete these settings", Ink.negative) { Session.deleteAppProfile(state.editingKey) }
             }
         }
     }
 }
 
 @Composable
-private fun Segments(label: String, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+internal fun Segments(label: String?, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, style = Type.bodyMedium)
+        if (label != null) Text(label, style = Type.bodyMedium)
         Row(
-            Modifier.fillMaxWidth().clip(Shapes.pill).background(Ink.ground).padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+            Modifier.fillMaxWidth().clip(Shapes.pill).background(Ink.surface).padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             options.forEach { (value, text) ->
                 val on = value == selected
@@ -523,7 +581,7 @@ private fun Segments(label: String, options: List<Pair<String, String>>, selecte
                 val fg by animateColorAsState(if (on) Ink.text else Ink.nav, label = "segfg")
                 Box(
                     Modifier.weight(1f).focusRing().clip(Shapes.pill).background(bg)
-                        .clickable { onSelect(value) }.height(32.dp),
+                        .clickable { onSelect(value) }.height(38.dp),
                     contentAlignment = Alignment.Center,
                 ) { Text(text, style = Type.bodyMedium.copy(color = fg), maxLines = 1) }
             }
@@ -541,6 +599,7 @@ private fun ToggleRow(title: String, description: String?, checked: Boolean, onC
             Text(title, style = Type.bodyMedium)
             if (description != null) Text(description, style = Type.small)
         }
+        Spacer(Modifier.width(12.dp))
         Switch(
             checked = checked,
             onCheckedChange = onChange,
@@ -557,10 +616,9 @@ private fun ToggleRow(title: String, description: String?, checked: Boolean, onC
 }
 
 @Composable
-private fun PlacementCard(c: AreaConfig) {
+private fun PlacementSection(c: AreaConfig) {
     fun set(f: (AreaConfig) -> AreaConfig) = Session.setConfig(f(c))
-    Panel {
-        Text("Placement", style = Type.section)
+    Section("Placement") {
         Segments(
             "Shaded image",
             listOf("match" to "Same", "integer" to "Integer", "fit" to "Fit", "stretch" to "Stretch"),
@@ -610,8 +668,8 @@ private fun OriginalSizePicker(current: IntArray?, onPick: (IntArray?) -> Unit) 
         Text("Original size", style = Type.bodyMedium, modifier = Modifier.weight(1f))
         Box {
             Row(
-                Modifier.focusRing().clip(Shapes.pill).background(Ink.ground).clickable { open = true }
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                Modifier.focusRing().clip(Shapes.pill).background(Ink.surface).clickable { open = true }
+                    .height(40.dp).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(label, style = Type.body.copy(color = Ink.nav), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -631,16 +689,15 @@ private fun OriginalSizePicker(current: IntArray?, onPick: (IntArray?) -> Unit) 
 }
 
 @Composable
-private fun ScreenshotCard(state: SessionState) {
+private fun ScreenshotSection(state: SessionState) {
     val context = LocalContext.current
     fun send(action: String) = context.startService(Intent(context, OverlayService::class.java).setAction(action))
-    Panel {
-        Text("Screenshots", style = Type.section)
+    Section("Screenshots") {
         Text(
             "The usual screenshot buttons skip the shader. While playing, use the notification's Screenshot button.",
             style = Type.body.copy(color = Ink.muted),
         )
-        SecondaryPill("Save the shaded image", enabled = state.running) { send(OverlayService.ACTION_SNAPSHOT) }
+        Row { SecondaryPill("Save the shaded image", enabled = state.running) { send(OverlayService.ACTION_SNAPSHOT) } }
     }
 }
 
@@ -649,55 +706,48 @@ private fun ScreenshotCard(state: SessionState) {
 @Composable
 private fun BrowserPane(
     modifier: Modifier,
+    tabs: List<String>,
+    tab: String,
+    onTab: (String) -> Unit,
     state: SessionState,
     library: ShaderLibrary,
     onImportFolder: () -> Unit,
     messages: MutableStateFlow<String?>,
-    /** On small screens the overview becomes the first tab. */
+    /** On portrait screens the left column becomes the first tab. */
     overview: (@Composable (Modifier) -> Unit)?,
 ) {
-    var tab by remember { mutableIntStateOf(0) }
-    val tabs = buildList {
-        if (overview != null) add("Game")
-        add("Shaders"); add("Parameters"); add("Library")
-    }
-    val compact = overview != null
-    // The overview's cards sit on the page ground; the lists sit on one panel.
-    val onPanel = !(compact && tab == 0)
-    val panelBg by animateColorAsState(
-        if (!compact) Color.Transparent else if (onPanel) Ink.surface else Ink.ground,
-        label = "panel",
-    )
-    Column(if (compact) modifier else modifier.clip(Shapes.card).background(Ink.surface)) {
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = if (compact) 0.dp else 10.dp, vertical = 6.dp),
-        ) {
-            tabs.forEachIndexed { i, t ->
-                val on = tab == i
-                val fg by animateColorAsState(if (on) Ink.text else Ink.nav, label = "tab")
+    val current = if (tab in tabs) tab else tabs.first()
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+            tabs.forEach { t ->
+                val on = t == current
+                val fg by animateColorAsState(if (on) Ink.text else Ink.faint, label = "tab")
                 val bar by animateColorAsState(if (on) Ink.text else Color.Transparent, label = "bar")
                 val count = state.params.count { it.maximum > it.minimum }
                 Column(
-                    Modifier.focusRing(Shapes.inner).clip(Shapes.inner).clickable { tab = i }
-                        .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
+                    Modifier.focusRing(Shapes.inner).clip(Shapes.inner).clickable { onTab(t) }
+                        .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
                 ) {
-                    Text(
-                        if (t == "Parameters" && count > 0 && !compact) "$t  $count" else t,
-                        style = Type.bodyMedium.copy(color = fg),
-                        maxLines = 1,
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Box(Modifier.height(2.dp).width(28.dp).background(bar))
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        Text(t, style = Type.tab.copy(color = fg), maxLines = 1)
+                        if (t == TAB_PARAMS && count > 0) {
+                            Spacer(Modifier.width(6.dp))
+                            Text("$count", style = Type.small.copy(color = Ink.faint))
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Box(Modifier.height(2.dp).width(24.dp).background(bar))
                 }
             }
         }
-        Box(Modifier.weight(1f).fillMaxWidth().clip(Shapes.card).background(panelBg)) {
-            Crossfade(tabs[tab.coerceIn(tabs.indices)], label = "pane") { t ->
+        Spacer(Modifier.height(10.dp))
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            Crossfade(current, label = "pane") { t ->
                 when (t) {
-                    "Game" -> overview?.invoke(Modifier.fillMaxSize())
-                    "Shaders" -> PresetList(state, library)
-                    "Parameters" -> ParamList(state)
+                    TAB_NOW -> overview?.invoke(Modifier.fillMaxSize())
+                    TAB_SHADERS -> PresetList(state, library)
+                    TAB_PARAMS -> ParamList(state)
+                    TAB_APPS -> RulesPane(state)
                     else -> LibraryPane(library, onImportFolder, messages)
                 }
             }
@@ -705,13 +755,62 @@ private fun BrowserPane(
     }
 }
 
+/** A row of folder choices that scrolls sideways; null is "all". */
+@Composable
+private fun FolderChips(options: List<Triple<String?, String, Int>>, selected: String?, onSelect: (String?) -> Unit) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        items(options, key = { it.first ?: "\u0000" }) { (value, text, count) ->
+            val on = value == selected
+            val bg by animateColorAsState(if (on) Ink.text else Ink.surface, label = "chip")
+            val fg by animateColorAsState(if (on) Ink.ground else Ink.nav, label = "chipfg")
+            Row(
+                Modifier.focusRing().clip(Shapes.pill).background(bg).clickable { onSelect(value) }
+                    .height(40.dp).padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text, style = Type.bodyMedium.copy(color = fg), maxLines = 1)
+                Spacer(Modifier.width(7.dp))
+                Text("$count", style = Type.small.copy(color = fg.copy(alpha = 0.6f)), maxLines = 1)
+            }
+        }
+    }
+}
+
+private fun topFolder(p: Preset) = p.category.substringBefore('/')
+
+private fun subFolder(p: Preset) = p.category.substringAfter('/', "").substringBefore('/')
+
 @Composable
 private fun PresetList(state: SessionState, library: ShaderLibrary) {
     val presets by library.presets.collectAsStateWithLifecycle()
-    var query by remember { mutableStateOf("") }
-    val filtered = remember(presets, query) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var folder by rememberSaveable { mutableStateOf<String?>(null) }
+    var sub by rememberSaveable { mutableStateOf<String?>(null) }
+    val tops = remember(presets) {
+        val counts = presets.groupingBy { topFolder(it) }.eachCount()
+        listOf(Triple<String?, String, Int>(null, "All", presets.size)) +
+            // Basic first, then the biggest folders (CRT, handheld) ahead of one-preset ones.
+            counts.keys.sortedWith(compareBy({ it != "." }, { -counts.getValue(it) }, { prettySegment(it).lowercase() }))
+                .map { Triple(it, prettySegment(it), counts.getValue(it)) }
+    }
+    val subs = remember(presets, folder) {
+        val f = folder ?: return@remember emptyList()
+        val inside = presets.filter { topFolder(it) == f }
+        val counts = inside.filter { subFolder(it).isNotEmpty() }.groupingBy { subFolder(it) }.eachCount()
+        if (counts.size < 2) {
+            emptyList()
+        } else {
+            listOf(Triple<String?, String, Int>(null, "All ${prettySegment(f)}", inside.size)) +
+                counts.keys.sortedBy { prettySegment(it).lowercase() }.map { Triple(it, prettySegment(it), counts.getValue(it)) }
+        }
+    }
+    val filtered = remember(presets, query, folder, sub) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) presets else presets.filter { q in it.name.lowercase() || q in it.category.lowercase() }
+        presets.filter { p ->
+            (folder == null || topFolder(p) == folder) &&
+                (sub == null || subFolder(p) == sub) &&
+                (q.isEmpty() || q in p.name.lowercase() || q in p.category.lowercase())
+        }
     }
     // Category headers interleaved with presets, worked out once per list rather than on every
     // recomposition: thousands of presets make this slow.
@@ -729,9 +828,14 @@ private fun PresetList(state: SessionState, library: ShaderLibrary) {
         }
     }
     val selected = state.profile.preset
-    Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
+    Column {
         CompileBar(state)
-        SearchField(query, "Search ${presets.size} shaders") { query = it }
+        FolderChips(tops, folder) { folder = it; sub = null }
+        AnimatedVisibility(subs.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Box(Modifier.padding(top = 8.dp)) { FolderChips(subs, sub) { sub = it } }
+        }
+        Spacer(Modifier.height(12.dp))
+        SearchField(query, "Search ${filtered.size} shaders") { query = it }
         Spacer(Modifier.height(6.dp))
         LazyColumn(Modifier.fillMaxSize()) {
             item(key = "none") {
@@ -745,28 +849,28 @@ private fun PresetList(state: SessionState, library: ShaderLibrary) {
                 if (row is Preset) {
                     PresetRow(row.name, null, selected == row.path) { Session.selectPreset(row.path) }
                 } else {
-                    Text(row as String, style = Type.small, modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 4.dp))
+                    Text(row as String, style = Type.small, modifier = Modifier.padding(start = 12.dp, top = 18.dp, bottom = 4.dp))
                 }
             }
             if (filtered.isEmpty()) {
-                item { Text("No shader matches “$query”.", style = Type.body.copy(color = Ink.muted), modifier = Modifier.padding(12.dp)) }
+                item { Text("No shader matches “$query” here.", style = Type.body.copy(color = Ink.muted), modifier = Modifier.padding(12.dp)) }
             }
-            item { Spacer(Modifier.height(12.dp)) }
+            item { Spacer(Modifier.height(16.dp)) }
         }
     }
 }
 
 @Composable
-private fun SearchField(value: String, placeholder: String, onChange: (String) -> Unit) {
+internal fun SearchField(value: String, placeholder: String, onChange: (String) -> Unit) {
     BasicTextField(
         value = value,
         onValueChange = onChange,
         singleLine = true,
         textStyle = Type.body,
         cursorBrush = SolidColor(Ink.text),
-        modifier = Modifier.fillMaxWidth().focusRing().clip(Shapes.pill).background(Ink.ground).height(40.dp),
+        modifier = Modifier.fillMaxWidth().focusRing().clip(Shapes.pill).background(Ink.surface).height(44.dp),
         decorationBox = { inner ->
-            Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.padding(horizontal = 18.dp), contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty()) Text(placeholder, style = Type.body.copy(color = Ink.faint))
                 inner()
             }
@@ -776,10 +880,10 @@ private fun SearchField(value: String, placeholder: String, onChange: (String) -
 
 @Composable
 private fun PresetRow(name: String, detail: String?, selected: Boolean, onClick: () -> Unit) {
-    val bg by animateColorAsState(if (selected) Ink.raised else Color.Transparent, label = "row")
+    val bg by animateColorAsState(if (selected) Ink.surface else Color.Transparent, label = "row")
     Row(
         Modifier.fillMaxWidth().focusRing(Shapes.inner).clip(Shapes.inner).background(bg).clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 11.dp),
+            .padding(horizontal = 12.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -787,21 +891,21 @@ private fun PresetRow(name: String, detail: String?, selected: Boolean, onClick:
             if (detail != null) Text(detail, style = Type.small)
         }
         AnimatedVisibility(selected, enter = fadeIn(), exit = fadeOut()) {
-            Text("In use", style = Type.small)
+            Box(Modifier.size(8.dp).clip(CircleShape).background(Ink.phosphor))
         }
     }
 }
 
 @Composable
 private fun ParamList(state: SessionState) {
-    Column(Modifier.padding(horizontal = 16.dp)) {
+    Column(Modifier.padding(horizontal = 12.dp)) {
         when {
             state.profile.preset == null -> Hint("Pick a shader to see its settings.")
             state.paramsError != null -> Hint(state.paramsError)
             state.params.isEmpty() -> Hint("This shader has no settings.")
             else -> {
                 val changed = state.params.count { it.value != it.initial }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 14.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         if (changed == 0) "All at the shader's defaults" else "$changed changed from the defaults",
                         style = Type.small,
@@ -814,7 +918,7 @@ private fun ParamList(state: SessionState) {
                 val prefix = remember(state.params) { commonPrefix(state.params) }
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(state.params, key = { it.id }) { ParamRow(it, prefix) }
-                    item { Spacer(Modifier.height(12.dp)) }
+                    item { Spacer(Modifier.height(16.dp)) }
                 }
             }
         }
@@ -840,7 +944,7 @@ private fun ParamRow(p: ShaderParam, prefix: String) {
     // A parameter whose range is a single value is a section label in many presets.
     if (p.maximum <= p.minimum) {
         val label = p.description.trim().trim('-', '=', ' ', '[', ']', '*', '#', ':').ifEmpty { return }
-        Text(label, style = Type.small.copy(color = Ink.faint), modifier = Modifier.padding(top = 18.dp, bottom = 2.dp))
+        Text(label, style = Type.small.copy(color = Ink.faint), modifier = Modifier.padding(top = 20.dp, bottom = 2.dp))
         return
     }
     val name = p.description.trim().removePrefix(prefix).trim().replaceFirstChar { it.uppercase() }
@@ -848,7 +952,7 @@ private fun ParamRow(p: ShaderParam, prefix: String) {
 
     // On/off parameters read better as a switch.
     if (p.minimum == 0f && p.maximum == 1f && p.step == 1f) {
-        Box(Modifier.padding(top = 6.dp)) {
+        Box(Modifier.padding(top = 8.dp)) {
             ToggleRow(name, null, local >= 0.5f) { on ->
                 local = if (on) 1f else 0f
                 Session.setParam(p.id, local)
@@ -858,7 +962,7 @@ private fun ParamRow(p: ShaderParam, prefix: String) {
     }
 
     val stepCount = if (p.step > 0f) ((p.maximum - p.minimum) / p.step).toInt() - 1 else 0
-    Column(Modifier.padding(top = 10.dp)) {
+    Column(Modifier.padding(top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(name, style = Type.body, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Spacer(Modifier.width(12.dp))
@@ -877,7 +981,7 @@ private fun ParamRow(p: ShaderParam, prefix: String) {
             valueRange = p.minimum..p.maximum,
             steps = if (stepCount in 1..100) stepCount else 0,
             colors = colors,
-            thumb = { Box(Modifier.size(18.dp).clip(CircleShape).background(Ink.text)) },
+            thumb = { Box(Modifier.size(20.dp).clip(CircleShape).background(Ink.text)) },
             track = { st ->
                 SliderDefaults.Track(
                     sliderState = st,
@@ -887,7 +991,7 @@ private fun ParamRow(p: ShaderParam, prefix: String) {
                     thumbTrackGapSize = 0.dp,
                 )
             },
-            modifier = Modifier.height(32.dp).focusRing(),
+            modifier = Modifier.height(36.dp).focusRing(),
         )
     }
 }
@@ -913,45 +1017,56 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
     val counts = presets.groupingBy { it.source }.eachCount()
 
     Column(
-        Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.padding(horizontal = 12.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
         LibraryRow("Included", "${counts[Source.Bundled] ?: 0} presets picked for handhelds")
-        LibraryRow(
-            "Full libretro library",
-            if (hasFull) "${counts[Source.Full] ?: 0} presets installed" else "About 2,600 presets · 55 MB download",
-        ) {
-            if (hasFull && progress == null) TextAction("Remove") { scope.launch { library.removeFull(); hasFull = false } }
-            SecondaryPill(if (hasFull) "Update" else "Download", enabled = progress == null) {
-                progress = 0L to -1L
-                scope.launch {
-                    val err = library.downloadFull { r, t -> progress = r to t }
-                    progress = null
-                    hasFull = library.hasFullLibrary
-                    messages.value = err ?: "Full library installed"
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            LibraryRow(
+                "Full libretro library",
+                if (hasFull) "${counts[Source.Full] ?: 0} presets installed" else "About 2,600 presets · 55 MB download",
+            ) {
+                if (hasFull && progress == null) TextAction("Remove") { scope.launch { library.removeFull(); hasFull = false } }
+                SecondaryPill(if (hasFull) "Update" else "Download", enabled = progress == null) {
+                    progress = 0L to -1L
+                    scope.launch {
+                        val err = library.downloadFull { r, t -> progress = r to t }
+                        progress = null
+                        hasFull = library.hasFullLibrary
+                        messages.value = err ?: "Full library installed"
+                    }
+                }
+            }
+            AnimatedVisibility(progress != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                val (read, total) = progress ?: (0L to -1L)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val frac by animateFloatAsState(if (total > 0) read.toFloat() / total else 0f, label = "dl")
+                    Box(Modifier.fillMaxWidth().height(4.dp).clip(Shapes.pill).background(Ink.raised)) {
+                        Box(Modifier.fillMaxWidth(if (total > 0) frac else 0.08f).height(4.dp).background(Ink.text))
+                    }
+                    Text(
+                        if (total > 0) "${read / 1_000_000} of ${total / 1_000_000} MB" else "${read / 1_000_000} MB downloaded",
+                        style = Type.figure.copy(color = Ink.muted),
+                    )
                 }
             }
         }
-        AnimatedVisibility(progress != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            val (read, total) = progress ?: (0L to -1L)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val frac by animateFloatAsState(if (total > 0) read.toFloat() / total else 0f, label = "dl")
-                Box(Modifier.fillMaxWidth().height(4.dp).clip(Shapes.pill).background(Ink.raised)) {
-                    Box(Modifier.fillMaxWidth(if (total > 0) frac else 0.08f).height(4.dp).background(Ink.text))
-                }
-                Text(
-                    if (total > 0) "${read / 1_000_000} of ${total / 1_000_000} MB" else "${read / 1_000_000} MB downloaded",
-                    style = Type.figure.copy(color = Ink.muted),
-                )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            LibraryRow(
+                "Your folders",
+                if (imported.isEmpty()) {
+                    "Copy in a folder of .slangp presets, like RetroArch's shaders"
+                } else {
+                    "${counts[Source.Imported] ?: 0} presets from ${imported.size} folder${if (imported.size == 1) "" else "s"}"
+                },
+            ) {
+                SecondaryPill("Import", onClick = onImportFolder)
             }
-        }
-        LibraryRow("Your folders", if (imported.isEmpty()) "Copy in a folder of .slangp presets, like RetroArch's shaders" else "${counts[Source.Imported] ?: 0} presets from ${imported.size} folder${if (imported.size == 1) "" else "s"}") {
-            SecondaryPill("Import", onClick = onImportFolder)
-        }
-        imported.forEach { name ->
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
-                Text(name, style = Type.body, modifier = Modifier.weight(1f))
-                TextAction("Remove") { scope.launch { library.removeImported(name) } }
+            imported.forEach { name ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, style = Type.body, modifier = Modifier.weight(1f))
+                    TextAction("Remove") { scope.launch { library.removeImported(name) } }
+                }
             }
         }
         Spacer(Modifier.height(12.dp))
@@ -960,14 +1075,12 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
 
 @Composable
 private fun LibraryRow(title: String, detail: String, actions: @Composable () -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth().clip(Shapes.inner).background(Ink.ground).padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = Type.bodyMedium)
-            Text(detail, style = Type.small)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = Type.section)
+            Text(detail, style = Type.body.copy(color = Ink.muted))
         }
+        Spacer(Modifier.width(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { actions() }
     }
 }

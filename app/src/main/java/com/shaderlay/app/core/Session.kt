@@ -100,6 +100,9 @@ data class SessionState(
     val shading: Boolean = false,
     /** Shaderlay's own screen is showing; the overlay hides and the preview shows the shader. */
     val uiVisible: Boolean = false,
+    val rules: Rules = Rules(),
+    /** The engine's status the last time it measured a shaded game. */
+    val lastGame: EngineStatus? = null,
 )
 
 /** App-wide controller: owns the engine lifecycle and which profile is applied. */
@@ -130,7 +133,11 @@ object Session {
         settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         val mode = NeutralMode.of(settings.getString(KEY_NEUTRAL, null))
         motion.mode = mode
-        _state.update { it.copy(neutralMode = mode) }
+        // Carry apps switched off in older per-app profiles over to the rules, once.
+        val rules = Rules.load(settings) ?: Rules(
+            skipped = store.appKeys().filter { store.load(it)?.enabled == false }.toSet(),
+        ).also { it.save(settings) }
+        _state.update { it.copy(neutralMode = mode, rules = rules) }
         appPackage = context.packageName
         edit(ProfileStore.DEFAULT)
     }
@@ -177,7 +184,11 @@ object Session {
         statusJob = scope.launch {
             while (isActive) {
                 val s = withContext(Dispatchers.Default) { EngineStatus.parse(NativeEngine.nativeStatus()) }
-                _state.update { it.copy(status = s) }
+                _state.update {
+                    // Remember what was measured over a game; on Shaderlay's own screen there is none.
+                    val game = s != null && it.shading && s.content != null && s.native != null
+                    it.copy(status = s, lastGame = if (game) s else it.lastGame)
+                }
                 if (s != null && !s.running) {
                     // The render thread died; don't leave a frozen frame over the game.
                     Log.e(TAG, "renderer stopped: ${s.error}")
@@ -233,9 +244,8 @@ object Session {
 
     private fun updateShading() {
         val s = _state.value
-        val profile = profileFor(s.profileKey)
         // Shaderlay's own screen is never shaded; its preview shows the shader instead.
-        val shading = s.running && s.overlayConnected && profile.enabled && !s.uiVisible
+        val shading = s.running && s.overlayConnected && s.rules.shades(s.foregroundPackage) && !s.uiVisible
         if (shading != s.shading) {
             Log.i(TAG, "shading=$shading app=${s.foregroundPackage} profile=${s.profileKey}")
             _state.update { it.copy(shading = shading) }
@@ -268,8 +278,7 @@ object Session {
     private suspend fun applyActive(reloadPreset: Boolean = false) = engineLock.withLock {
         if (!engineUp) return
         val profile = profileFor(targetKey)
-        // A switched-off profile draws nothing over games and an unshaded preview.
-        val preset = profile.preset.takeIf { profile.enabled }
+        val preset = profile.preset
         NativeEngine.nativeSetConfig(profile.config.toJson().toString())
         if (reloadPreset || preset != appliedPreset) {
             val passes = preset?.let { withContext(Dispatchers.IO) { countPasses(it) } } ?: 0
@@ -368,9 +377,17 @@ object Session {
         if (editingActive && engineUp) NativeEngine.nativeSetConfig(config.toJson().toString())
     }
 
-    fun setEnabled(enabled: Boolean) {
-        saveEditing { it.copy(enabled = enabled) }
-        if (editingActive) scope.launch { applyActive() }
+    // ---- Rules ----
+
+    fun setOnlyPicked(only: Boolean) = updateRules { it.copy(onlyPicked = only) }
+
+    fun setAppShaded(pkg: String, shaded: Boolean) = updateRules { it.with(pkg, shaded) }
+
+    private fun updateRules(change: (Rules) -> Rules) {
+        val rules = change(_state.value.rules)
+        rules.save(settings)
+        _state.update { it.copy(rules = rules) }
+        updateShading()
     }
 
     fun setParam(id: String, value: Float) {

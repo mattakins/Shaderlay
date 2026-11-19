@@ -67,12 +67,14 @@ object Type {
         color = color,
         textAlign = TextAlign.Start,
     )
-    val title = s(20, 600, 26)
-    val section = s(16, 500, 22)
-    val body = s(14, 400, 20)
-    val bodyMedium = s(14, 500, 20)
-    val small = s(12, 400, 16, Ink.muted)
-    val figure = s(14, 500, 20).copy(fontFeatureSettings = "tnum")
+    val title = s(26, 600, 32)
+    val section = s(18, 600, 24)
+    val tab = s(16, 500, 22)
+    val body = s(15, 400, 22)
+    val bodyMedium = s(15, 500, 22)
+    val small = s(13, 400, 18, Ink.muted)
+    val figure = s(15, 500, 22).copy(fontFeatureSettings = "tnum")
+    val stat = s(20, 500, 26).copy(fontFeatureSettings = "tnum")
 }
 
 @Composable

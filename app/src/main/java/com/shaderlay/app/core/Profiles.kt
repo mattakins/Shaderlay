@@ -55,8 +55,50 @@ data class AreaConfig(
     }
 }
 
+/** Which apps the overlay shades. Each mode keeps its own list, so switching modes loses nothing. */
+data class Rules(
+    val onlyPicked: Boolean = false,
+    /** Apps left unshaded when shading every app. */
+    val skipped: Set<String> = emptySet(),
+    /** Apps shaded when shading only picked apps. */
+    val picked: Set<String> = emptySet(),
+) {
+    fun shades(pkg: String?): Boolean = if (onlyPicked) pkg != null && pkg in picked else pkg !in skipped
+
+    fun with(pkg: String, shaded: Boolean): Rules = if (onlyPicked) {
+        copy(picked = if (shaded) picked + pkg else picked - pkg)
+    } else {
+        copy(skipped = if (shaded) skipped - pkg else skipped + pkg)
+    }
+
+    fun save(prefs: android.content.SharedPreferences) {
+        prefs.edit()
+            .putBoolean(KEY_ONLY, onlyPicked)
+            .putStringSet(KEY_SKIPPED, skipped)
+            .putStringSet(KEY_PICKED, picked)
+            .apply()
+    }
+
+    companion object {
+        private const val KEY_ONLY = "rules_only_picked"
+        private const val KEY_SKIPPED = "rules_skipped"
+        private const val KEY_PICKED = "rules_picked"
+
+        /** Saved rules, or null if none were saved yet. */
+        fun load(prefs: android.content.SharedPreferences): Rules? {
+            if (!prefs.contains(KEY_ONLY)) return null
+            return Rules(
+                onlyPicked = prefs.getBoolean(KEY_ONLY, false),
+                skipped = prefs.getStringSet(KEY_SKIPPED, null)?.toSet().orEmpty(),
+                picked = prefs.getStringSet(KEY_PICKED, null)?.toSet().orEmpty(),
+            )
+        }
+    }
+}
+
 /** Shader settings for one app, or the default for all apps. */
 data class Profile(
+    /** Older builds switched apps off here; now only read once to carry that over to [Rules]. */
     val enabled: Boolean = true,
     val preset: String? = null,
     /** Parameter overrides per preset path. */

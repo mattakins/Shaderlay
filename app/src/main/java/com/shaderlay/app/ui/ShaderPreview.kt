@@ -48,7 +48,7 @@ fun ShaderPreview(maxHeightDp: Int, modifier: Modifier = Modifier) {
             link.setStarted(false)
         }
     }
-    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
         Box(
             Modifier
                 .heightIn(max = maxHeightDp.dp)

@@ -550,10 +550,10 @@ impl Engine {
             );
         }
 
-        // Largest whole-number scale that fits, centered, like a handheld screen; scale to fit
-        // instead when that would leave the card mostly empty.
+        // A whole-number scale when it nearly fills the view, so pixels stay even; otherwise
+        // scale to fit, so the preview uses all the room it's given.
         let dst = output_rect(OutputMode::Integer, pw, ph, Rect::default(), (sw, sh));
-        let dst = if dst.w > pw || dst.h > ph || (dst.w * 4 < pw * 3 && dst.h * 4 < ph * 3) {
+        let dst = if dst.w > pw || dst.h > ph || (dst.w * 10 < pw * 9 && dst.h * 10 < ph * 9) {
             output_rect(OutputMode::Fit, pw, ph, Rect::new(0, 0, sw, sh), (sw, sh))
         } else {
             dst
