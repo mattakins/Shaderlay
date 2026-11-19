@@ -18,6 +18,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.lifecycleScope
 import com.shaderlay.app.ShaderlayApp
+import com.shaderlay.app.core.Session
 import com.shaderlay.app.service.OverlayService
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -51,6 +52,16 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        Session.onUiVisible(true)
+    }
+
+    override fun onStop() {
+        Session.onUiVisible(false)
+        super.onStop()
     }
 
     override fun onResume() {

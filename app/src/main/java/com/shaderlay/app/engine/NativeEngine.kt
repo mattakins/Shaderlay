@@ -23,6 +23,12 @@ object NativeEngine {
     /** Sets the overlay surface to draw into, or null to detach. */
     external fun nativeSetOutput(surface: Surface?, width: Int, height: Int)
 
+    /** Sets the in-app preview surface, or null to detach. It animates while the overlay is detached. */
+    external fun nativeSetPreview(surface: Surface?, width: Int, height: Int)
+
+    /** Drops the capture buffers; the engine keeps running for the preview. */
+    external fun nativeStopCapture()
+
     /** Loads a .slangp preset (null clears it). Returns JSON: {"params":[...]} or {"error":"..."}. */
     external fun nativeLoadPreset(path: String?): String
 
@@ -39,7 +45,6 @@ object NativeEngine {
     external fun nativeResetDetection()
 
     external fun nativeSetPaused(paused: Boolean)
-
     /** Writes the current shaded frame as PNG. Returns an error message, or null on success. */
     external fun nativeSnapshot(path: String): String?
 

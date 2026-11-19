@@ -122,6 +122,29 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeSetOutpu
     let _ = with_engine(|h| h.request(|tx| Cmd::Output(out, tx)));
 }
 
+/// The in-app preview surface, or null to detach it.
+#[no_mangle]
+pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeSetPreview(
+    env: JNIEnv,
+    _this: JObject,
+    surface: JObject,
+    width: jint,
+    height: jint,
+) {
+    let out = if surface.is_null() {
+        None
+    } else {
+        unsafe { NativeWindow::from_surface(env.get_raw(), surface.as_raw()) }.map(|w| (w, width, height))
+    };
+    let _ = with_engine(|h| h.request(|tx| Cmd::Preview(out, tx)));
+}
+
+/// Stop using the screen capture; the engine keeps running for the preview.
+#[no_mangle]
+pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeStopCapture(_env: JNIEnv, _this: JObject) {
+    with_engine(|h| h.tx.send(Cmd::StopCapture));
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeLoadPreset(
     mut env: JNIEnv,

@@ -41,6 +41,8 @@ data class EngineStatus(
     val outputRect: List<Int>? = null,
     val error: String? = null,
     val compiling: Boolean = false,
+    /** The original size couldn't be measured; [native] is an estimate. */
+    val nativeEstimated: Boolean = false,
 ) {
     companion object {
         fun parse(json: String?): EngineStatus? {
@@ -61,6 +63,7 @@ data class EngineStatus(
                 outputRect = rect("outputRect"),
                 error = if (o.isNull("error")) null else o.optString("error"),
                 compiling = !o.isNull("compiling") && o.has("compiling"),
+                nativeEstimated = o.optBoolean("nativeEstimated", false),
             )
         }
     }
@@ -95,6 +98,8 @@ data class SessionState(
     val startError: String? = null,
     /** Whether the overlay is drawn over the foreground app right now. */
     val shading: Boolean = false,
+    /** Shaderlay's own screen is showing; the overlay hides and the preview shows the shader. */
+    val uiVisible: Boolean = false,
 )
 
 /** App-wide controller: owns the engine lifecycle and which profile is applied. */
@@ -112,6 +117,8 @@ object Session {
     private lateinit var settings: android.content.SharedPreferences
     private var activeUsesSensors = false
     private lateinit var appContext: Context
+    /** The engine is running, for the capture, the preview, or both. */
+    private var engineUp = false
 
     /** Packages that never change the active profile (shade, keyboards). */
     private val transientPackages = setOf("com.android.systemui", "android")
@@ -151,8 +158,19 @@ object Session {
         )
     }
 
+    /** From [com.shaderlay.app.engine.EngineHost] when the engine starts or stops. */
+    fun onEngineUp(up: Boolean) {
+        engineUp = up
+        if (up) {
+            appliedPreset = UNSET
+            scope.launch { applyActive() }
+        } else {
+            activeUsesSensors = false
+            updateMotion()
+        }
+    }
+
     fun onEngineStarted() {
-        appliedPreset = UNSET
         _state.update { it.copy(running = true, starting = false, startError = null) }
         scope.launch { applyActive() }
         statusJob?.cancel()
@@ -176,8 +194,16 @@ object Session {
     fun onEngineStopped() {
         statusJob?.cancel()
         _state.update { it.copy(running = false, starting = false, status = null, shading = false) }
-        activeUsesSensors = false
-        motion.stop()
+        updateMotion()
+    }
+
+    /** Shaderlay's own screen started or stopped showing. */
+    fun onUiVisible(visible: Boolean) {
+        if (visible == _state.value.uiVisible) return
+        val before = targetKey
+        _state.update { it.copy(uiVisible = visible) }
+        if (targetKey != before) scope.launch { applyActive() }
+        updateShading()
     }
 
     // ---- Overlay service ----
@@ -201,15 +227,15 @@ object Session {
             )
         }
         if (_state.value.running) NativeEngine.nativeResetDetection()
-        if (changed) scope.launch { applyActive() }
+        if (changed && !_state.value.uiVisible) scope.launch { applyActive() }
         updateShading()
     }
 
     private fun updateShading() {
         val s = _state.value
         val profile = profileFor(s.profileKey)
-        // System-wide: Shaderlay's own screen is shaded too, so changes preview live.
-        val shading = s.running && s.overlayConnected && profile.enabled
+        // Shaderlay's own screen is never shaded; its preview shows the shader instead.
+        val shading = s.running && s.overlayConnected && profile.enabled && !s.uiVisible
         if (shading != s.shading) {
             Log.i(TAG, "shading=$shading app=${s.foregroundPackage} profile=${s.profileKey}")
             _state.update { it.copy(shading = shading) }
@@ -220,7 +246,7 @@ object Session {
     /** Run the motion sensors only while a shader that reads them is on screen. */
     private fun updateMotion() {
         val s = _state.value
-        val on = s.shading && activeUsesSensors
+        val on = (s.shading || (s.uiVisible && engineUp)) && activeUsesSensors
         if (on) motion.start() else motion.stop()
         if (on != s.tiltActive) _state.update { it.copy(tiltActive = on) }
     }
@@ -235,22 +261,28 @@ object Session {
 
     // ---- Applying profiles to the engine ----
 
+    /** The profile the engine draws: the one being edited while the preview shows, else the foreground app's. */
+    private val targetKey: String
+        get() = _state.value.let { if (it.uiVisible) it.editingKey else it.profileKey }
+
     private suspend fun applyActive(reloadPreset: Boolean = false) = engineLock.withLock {
-        if (!_state.value.running) return
-        val profile = profileFor(_state.value.profileKey)
+        if (!engineUp) return
+        val profile = profileFor(targetKey)
+        // A switched-off profile draws nothing over games and an unshaded preview.
+        val preset = profile.preset.takeIf { profile.enabled }
         NativeEngine.nativeSetConfig(profile.config.toJson().toString())
-        if (reloadPreset || profile.preset != appliedPreset) {
-            val passes = profile.preset?.let { withContext(Dispatchers.IO) { countPasses(it) } } ?: 0
+        if (reloadPreset || preset != appliedPreset) {
+            val passes = preset?.let { withContext(Dispatchers.IO) { countPasses(it) } } ?: 0
             _state.update {
                 it.copy(
-                    loadingPreset = profile.preset != null,
+                    loadingPreset = preset != null,
                     compilingPasses = passes,
                     compileStartedAt = android.os.SystemClock.elapsedRealtime(),
                     presetError = null,
                 )
             }
-            val json = withContext(Dispatchers.IO) { NativeEngine.nativeLoadPreset(profile.preset) }
-            appliedPreset = profile.preset
+            val json = withContext(Dispatchers.IO) { NativeEngine.nativeLoadPreset(preset) }
+            appliedPreset = preset
             val o = runCatching { JSONObject(json) }.getOrElse { JSONObject().put("error", "bad reply") }
             val err = o.optString("error").ifEmpty { null }
             if (err != null) Log.w(TAG, "preset failed: $err")
@@ -258,15 +290,17 @@ object Session {
             _state.update { it.copy(loadingPreset = false, presetError = err) }
             updateMotion()
         }
-        profile.paramsFor(profile.preset).forEach { (id, v) -> NativeEngine.nativeSetParameter(id, v) }
+        if (preset != null) profile.paramsFor(preset).forEach { (id, v) -> NativeEngine.nativeSetParameter(id, v) }
     }
 
     // ---- Editing (from the UI) ----
 
     fun edit(key: String) {
         val profile = profileFor(key)
+        val before = targetKey
         _state.update { it.copy(editingKey = key, profile = profile) }
         loadParams(profile)
+        if (targetKey != before) scope.launch { applyActive() }
     }
 
     private fun loadParams(profile: Profile) {
@@ -317,7 +351,7 @@ object Session {
         return updated
     }
 
-    private val editingActive get() = _state.value.editingKey == _state.value.profileKey
+    private val editingActive get() = _state.value.editingKey == targetKey
 
     fun selectPreset(path: String?) {
         val p = saveEditing { it.copy(preset = path) }
@@ -331,11 +365,12 @@ object Session {
 
     fun setConfig(config: AreaConfig) {
         saveEditing { it.copy(config = config) }
-        if (editingActive && _state.value.running) NativeEngine.nativeSetConfig(config.toJson().toString())
+        if (editingActive && engineUp) NativeEngine.nativeSetConfig(config.toJson().toString())
     }
 
     fun setEnabled(enabled: Boolean) {
         saveEditing { it.copy(enabled = enabled) }
+        if (editingActive) scope.launch { applyActive() }
     }
 
     fun setParam(id: String, value: Float) {
@@ -344,14 +379,14 @@ object Session {
             prof.copy(params = prof.params + (preset to (prof.params[preset].orEmpty() + (id to value))))
         }
         _state.update { s -> s.copy(params = s.params.map { if (it.id == id) it.copy(value = value) else it }) }
-        if (editingActive && _state.value.running && p.preset != null) NativeEngine.nativeSetParameter(id, value)
+        if (editingActive && engineUp && p.preset != null) NativeEngine.nativeSetParameter(id, value)
     }
 
     fun resetParams() {
         val preset = _state.value.profile.preset ?: return
         saveEditing { it.copy(params = it.params - preset) }
         _state.update { s -> s.copy(params = s.params.map { it.copy(value = it.initial) }) }
-        if (editingActive && _state.value.running) {
+        if (editingActive && engineUp) {
             _state.value.params.forEach { NativeEngine.nativeSetParameter(it.id, it.initial) }
         }
     }

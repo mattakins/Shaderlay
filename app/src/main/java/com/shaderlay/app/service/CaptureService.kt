@@ -19,6 +19,7 @@ import android.util.Log
 import android.view.Display
 import com.shaderlay.app.R
 import com.shaderlay.app.core.Session
+import com.shaderlay.app.engine.EngineHost
 import com.shaderlay.app.engine.EngineThread
 import com.shaderlay.app.engine.NativeEngine
 import com.shaderlay.app.ui.MainActivity
@@ -88,7 +89,7 @@ class CaptureService : Service() {
         size = w to h
         // Start on the engine thread so it's ordered after any stop still in progress.
         EngineThread.post {
-            val startError = NativeEngine.nativeStart()
+            val startError = EngineHost.acquireCapture()
             val surface = if (startError == null) NativeEngine.nativeCaptureSurface(w, h) else null
             main.post {
                 if (projection !== mp) {
@@ -163,7 +164,7 @@ class CaptureService : Service() {
         display = null
         OverlayService.instance?.detachOutput()
         // Stopping joins the render thread, which may be mid-compile; never on the main thread.
-        EngineThread.post { NativeEngine.nativeStop() }
+        EngineThread.post { EngineHost.releaseCapture() }
         projection?.stop()
         projection = null
         super.onDestroy()

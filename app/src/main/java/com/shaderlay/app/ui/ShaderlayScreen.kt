@@ -255,19 +255,12 @@ private fun ProfileSwitcher(state: SessionState) {
 @Composable
 private fun LiveStatus(state: SessionState) {
     val dot by animateColorAsState(if (state.running) Ink.phosphor else Ink.control, label = "dot")
-    val s = state.status
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
         Spacer(Modifier.width(8.dp))
-        Crossfade(state.running to (s != null), label = "status") { (on, hasStatus) ->
-            Text(
-                when {
-                    on && hasStatus -> String.format(Locale.US, "%.0f fps", s?.fps ?: 0f)
-                    on -> "On"
-                    else -> "Off"
-                },
-                style = Type.figure.copy(color = Ink.muted),
-            )
+        // No frame rate: the overlay is hidden on this screen, so it would always read low.
+        Crossfade(state.running, label = "status") { on ->
+            Text(if (on) "On" else "Off", style = Type.figure.copy(color = Ink.muted))
         }
     }
 }
@@ -417,13 +410,13 @@ private fun NowShading(state: SessionState, presets: List<Preset>, compact: Bool
         }
         CompileBar(state)
         if (compact) {
-            // Side by side, so the diagram doesn't push everything else off a small screen.
+            // Side by side, so the preview doesn't push everything else off a small screen.
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(0.5f)) { GameAreaDiagram(state.status, state.running, state.profile.config, 140) }
+                Box(Modifier.weight(0.5f)) { ShaderPreview(140) }
                 Box(Modifier.weight(0.5f)) { AreaFacts(state) }
             }
         } else {
-            GameAreaDiagram(state.status, state.running, state.profile.config, 220)
+            ShaderPreview(240)
             AreaFacts(state)
         }
         AnimatedVisibility(state.editingUsesSensors, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
@@ -460,50 +453,6 @@ private fun NowShading(state: SessionState, presets: List<Preset>, compact: Bool
     }
 }
 
-/** A miniature of the screen: the game it found in phosphor, the shaded image in white when it differs. */
-@Composable
-private fun GameAreaDiagram(status: EngineStatus?, running: Boolean, config: AreaConfig, maxHeightDp: Int) {
-    val cw = status?.captureW?.takeIf { it > 0 } ?: 1920
-    val ch = status?.captureH?.takeIf { it > 0 } ?: 1080
-    val c = status?.content
-    val o = status?.outputRect
-    @Composable
-    fun anim(v: Float, label: String) = animateFloatAsState(v, tween(320), label = label)
-    val gx by anim(c?.get(0)?.toFloat()?.div(cw) ?: 0.21f, "gx")
-    val gy by anim(c?.get(1)?.toFloat()?.div(ch) ?: 0.04f, "gy")
-    val gw by anim(c?.get(2)?.toFloat()?.div(cw) ?: 0.58f, "gw")
-    val gh by anim(c?.get(3)?.toFloat()?.div(ch) ?: 0.92f, "gh")
-    val ox by anim(o?.get(0)?.toFloat()?.div(cw) ?: gx, "ox")
-    val oy by anim(o?.get(1)?.toFloat()?.div(ch) ?: gy, "oy")
-    val ow by anim(o?.get(2)?.toFloat()?.div(cw) ?: gw, "ow")
-    val oh by anim(o?.get(3)?.toFloat()?.div(ch) ?: gh, "oh")
-    val alpha by animateFloatAsState(if (running && c != null) 1f else 0.35f, tween(320), label = "a")
-    val showOutput = running && o != null && c != null && (o[0] != c[0] || o[1] != c[1] || o[2] != c[2] || o[3] != c[3])
-
-    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-    Canvas(Modifier.heightIn(max = maxHeightDp.dp).aspectRatio(cw.toFloat() / ch).clip(Shapes.inner).background(Ink.ground)) {
-        val w = size.width
-        val h = size.height
-        // Scanlines inside the game area, so it reads as the shaded image.
-        val left = gx * w
-        val top = gy * h
-        val gwPx = gw * w
-        val ghPx = gh * h
-        drawRect(Ink.phosphorDim.copy(alpha = alpha), Offset(left, top), Size(gwPx, ghPx))
-        val step = 3.dp.toPx()
-        var y = top + step / 2
-        while (y < top + ghPx) {
-            drawRect(Ink.phosphor.copy(alpha = 0.18f * alpha), Offset(left, y), Size(gwPx, 1f))
-            y += step
-        }
-        drawRect(Ink.phosphor.copy(alpha = alpha), Offset(left, top), Size(gwPx, ghPx), style = Stroke(1.5.dp.toPx()))
-        if (showOutput) {
-            drawRect(Ink.text, Offset(ox * w, oy * h), Size(ow * w, oh * h), style = Stroke(1.dp.toPx()))
-        }
-    }
-    }
-}
-
 @Composable
 private fun AreaFacts(state: SessionState) {
     val s = state.status
@@ -529,7 +478,12 @@ private fun AreaFacts(state: SessionState) {
             val kx = if (n[0] > 0) c[2] / n[0] else 1
             val ky = if (n[1] > 0) c[3] / n[1] else 1
             fact("Game", "${c[2]} × ${c[3]}")
-            fact("Original", "${n[0]} × ${n[1]}" + if (kx > 1 || ky > 1) "  ·  ${if (kx == ky) "$kx×" else "$kx×$ky"}" else "")
+            if (s.nativeEstimated) {
+                fact("Original", "about ${n[0]} × ${n[1]}")
+                Text("Couldn't measure this image, so the shader gets a retro-sized estimate.", style = Type.small)
+            } else {
+                fact("Original", "${n[0]} × ${n[1]}" + if (kx > 1 || ky > 1) "  ·  ${if (kx == ky) "$kx×" else "$kx×$ky"}" else "")
+            }
             if (o != null && (o[2] != c[2] || o[3] != c[3])) fact("Shaded", "${o[2]} × ${o[3]}")
         }
     }

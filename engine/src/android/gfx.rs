@@ -116,23 +116,6 @@ impl Target {
         gl.delete_texture(self.tex);
     }
 
-    /// Read the rows into `buf` in the order they're stored (bottom row first in GL terms).
-    pub unsafe fn read_into(&self, gl: &glow::Context, buf: &mut Vec<u8>) {
-        buf.resize(self.w as usize * self.h as usize * 4, 0);
-        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.fbo));
-        gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-        gl.read_pixels(
-            0,
-            0,
-            self.w,
-            self.h,
-            glow::RGBA,
-            glow::UNSIGNED_BYTE,
-            glow::PixelPackData::Slice(Some(buf)),
-        );
-        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
-    }
-
     /// Read back as top-down RGBA rows.
     pub unsafe fn read_top_down(&self, gl: &glow::Context) -> Vec<u8> {
         let (w, h) = (self.w as usize, self.h as usize);

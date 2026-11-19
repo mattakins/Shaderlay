@@ -20,6 +20,9 @@ use super::gfx::{external_texture, Gfx, Target};
 use crate::detect::{self, Detection, Stabilizer};
 use crate::layout::{output_rect, OutputMode, Rect};
 
+/// Lines in the estimated original image when the real one can't be measured.
+const ESTIMATE_LINES: i32 = 270;
+
 /// Settings sent from the app as JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -61,6 +64,8 @@ pub struct Status {
     pub output_size: (i32, i32),
     pub content: Option<Rect>,
     pub native: Option<(i32, i32)>,
+    /// The original size couldn't be measured and `native` is an estimate.
+    pub native_estimated: bool,
     pub output_rect: Option<Rect>,
     pub preset: Option<String>,
     pub error: Option<String>,
@@ -86,6 +91,10 @@ pub struct Param {
 pub enum Cmd {
     CaptureSize(i32, i32, Sender<Result<NativeWindow>>),
     Output(Option<(NativeWindow, i32, i32)>, Sender<()>),
+    /// The in-app preview surface, or None to detach it.
+    Preview(Option<(NativeWindow, i32, i32)>, Sender<()>),
+    /// Stop using the capture (the engine keeps running for the preview).
+    StopCapture,
     /// Replies with the parameters and whether the preset reads the motion sensors.
     LoadPreset(Option<PathBuf>, Sender<Result<(Vec<Param>, bool)>>),
     SetParam(String, f32),
@@ -230,12 +239,22 @@ struct Engine {
     gfx: Gfx,
     capture: Option<Capture>,
     output: Option<Output>,
+    preview: Option<Output>,
+    preview_src: Option<Target>,
+    preview_shaded: Option<Target>,
+    preview_pixels: Vec<u8>,
+    preview_frame: u32,
     chain: Option<FilterChain>,
     preset: Option<PathBuf>,
     source: Option<Target>,
     shaded: Option<Target>,
     probe: Option<Target>,
     probe_buf: Vec<u8>,
+    /// Pixel buffer for asynchronous probe readback, and its size in bytes.
+    probe_pbo: Option<(glow::Buffer, i32)>,
+    native_estimated: bool,
+    /// A probe readback in flight: its fence and size.
+    pending_probe: Option<(glow::Fence, i32, i32)>,
     config: Config,
     stabilizer: Stabilizer,
     frame_count: usize,
@@ -283,12 +302,20 @@ impl Engine {
             gfx,
             capture: None,
             output: None,
+            preview: None,
+            preview_src: None,
+            preview_shaded: None,
+            preview_pixels: vec![0; crate::preview::W * crate::preview::H * 4],
+            preview_frame: 0,
             chain: None,
             preset: None,
             source: None,
             shaded: None,
             probe: None,
             probe_buf: Vec::new(),
+            probe_pbo: None,
+            native_estimated: false,
+            pending_probe: None,
             config: Config::default(),
             stabilizer: Stabilizer::default(),
             frame_count: 0,
@@ -312,6 +339,10 @@ impl Engine {
     /// How often to redraw when no new capture frame arrives: while a tilt shader is on
     /// screen (the game may be paused while the device moves) and while still finding the game.
     fn tick(&self) -> Option<Duration> {
+        // The in-app preview animates at 30 fps.
+        if self.preview_active() {
+            return Some(Duration::from_millis(33));
+        }
         if !self.has_frame || self.paused || self.output.is_none() {
             return None;
         }
@@ -436,16 +467,134 @@ impl Engine {
             Cmd::Snapshot(path, reply) => {
                 let _ = reply.send(self.snapshot(&path));
             }
+            Cmd::Preview(out, reply) => {
+                if let Err(e) = self.set_preview(out) {
+                    log::error!("preview: {e:#}");
+                }
+                let _ = reply.send(());
+            }
+            Cmd::StopCapture => self.release_capture(),
             Cmd::FrameAvailable | Cmd::Quit => {}
         }
     }
 
     fn redraw(&mut self) {
+        if self.preview_active() {
+            if let Err(e) = self.render_preview() {
+                log::error!("preview: {e:#}");
+            }
+            return;
+        }
         if self.has_frame && !self.paused {
             if let Err(e) = self.render() {
                 log::error!("redraw: {e:#}");
             }
         }
+    }
+
+    /// The preview runs only while the overlay isn't drawing: both use the same filter chain,
+    /// and a chain keeps per-image history that two inputs would mix up. The app hides the
+    /// overlay whenever its own screen (and so the preview) is showing.
+    fn preview_active(&self) -> bool {
+        self.preview.is_some() && self.output.is_none()
+    }
+
+    fn set_preview(&mut self, out: Option<(NativeWindow, i32, i32)>) -> Result<()> {
+        if let Some(p) = self.preview.take() {
+            self.egl.make_current(None)?;
+            self.egl.destroy_surface(p.surface);
+        }
+        let Some((window, w, h)) = out else { return Ok(()) };
+        let surface = self.egl.create_window_surface(window.ptr().as_ptr().cast())?;
+        self.egl.make_current(Some(surface))?;
+        let _ = self.egl.egl.swap_interval(self.egl.display, 0);
+        self.preview = Some(Output { _window: window, surface, w, h });
+        if self.preview_active() {
+            self.render_preview()?;
+        }
+        Ok(())
+    }
+
+    fn render_preview(&mut self) -> Result<()> {
+        use crate::preview;
+        let Some(p) = self.preview.as_ref() else { return Ok(()) };
+        let (pw, ph, surface) = (p.w, p.h, p.surface);
+        self.egl.make_current(Some(surface))?;
+
+        // Draw the scene and upload it bottom row first, as GL textures are stored.
+        preview::draw(self.preview_frame, &mut self.preview_pixels);
+        self.preview_frame = self.preview_frame.wrapping_add(1);
+        let (sw, sh) = (preview::W as i32, preview::H as i32);
+        Self::ensure_target(&mut self.preview_src, &self.gl, sw, sh)?;
+        let row = preview::W * 4;
+        let mut flipped = vec![0u8; self.preview_pixels.len()];
+        for y in 0..preview::H {
+            flipped[y * row..(y + 1) * row]
+                .copy_from_slice(&self.preview_pixels[(preview::H - 1 - y) * row..(preview::H - y) * row]);
+        }
+        let src = self.preview_src.as_ref().unwrap();
+        unsafe {
+            self.gl.bind_texture(glow::TEXTURE_2D, Some(src.tex));
+            self.gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            self.gl.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                0,
+                0,
+                sw,
+                sh,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&flipped)),
+            );
+        }
+
+        // Largest whole-number scale that fits, centered, like a handheld screen; scale to fit
+        // instead when that would leave the card mostly empty.
+        let dst = output_rect(OutputMode::Integer, pw, ph, Rect::default(), (sw, sh));
+        let dst = if dst.w > pw || dst.h > ph || (dst.w * 4 < pw * 3 && dst.h * 4 < ph * 3) {
+            output_rect(OutputMode::Fit, pw, ph, Rect::new(0, 0, sw, sh), (sw, sh))
+        } else {
+            dst
+        };
+
+        let shown = if let Some(chain) = self.chain.as_mut() {
+            Self::ensure_target(&mut self.preview_shaded, &self.gl, dst.w.max(1), dst.h.max(1))?;
+            let shaded = self.preview_shaded.as_ref().unwrap();
+            let src = self.preview_src.as_ref().unwrap();
+            let input = GLImage {
+                handle: Some(src.tex),
+                format: glow::RGBA8,
+                size: Size::new(sw as u32, sh as u32),
+            };
+            let output = GLImage {
+                handle: Some(shaded.tex),
+                format: glow::RGBA8,
+                size: Size::new(shaded.w as u32, shaded.h as u32),
+            };
+            let viewport = Viewport::new_render_target_sized_origin(&output, None).map_err(|e| anyhow!("{e:?}"))?;
+            let s = *self.sensors.lock().unwrap();
+            let options = FrameOptions {
+                gyroscope: s.gyroscope,
+                accelerometer: s.accelerometer,
+                accelerometer_rest: s.accelerometer_rest,
+                frametime_delta: 33,
+                frames_per_second: 30.0,
+                ..FrameOptions::default()
+            };
+            unsafe {
+                chain
+                    .frame(&input, &viewport, self.preview_frame as usize, Some(&options))
+                    .map_err(|e| anyhow!("{e}"))?;
+            }
+            shaded.tex
+        } else {
+            self.preview_src.as_ref().unwrap().tex
+        };
+        unsafe {
+            self.gfx.composite(&self.gl, Some(shown), (pw, ph), dst, [0.0, 0.0, 0.0, 1.0], false);
+        }
+        self.egl.swap(surface)
     }
 
     fn set_capture(&mut self, w: i32, h: i32) -> Result<NativeWindow> {
@@ -678,14 +827,17 @@ impl Engine {
             _ => {
                 let now = Instant::now();
                 let held = self.detect_holdoff.is_some_and(|t| now < t);
-                if now >= self.next_probe && !held {
-                    // Look often until the game is found, then twice a second.
-                    let settling = now < self.settle_until || self.stabilizer.current().is_none();
-                    self.next_probe = now + Duration::from_millis(if settling { 150 } else { 500 });
-                    let d = self.probe()?;
+                // A readback started on an earlier frame: use it once the GPU has finished it.
+                if let Some(d) = self.finish_probe() {
                     if self.stabilizer.push(d) {
                         log::info!("game area {:?}", self.stabilizer.current());
                     }
+                }
+                if now >= self.next_probe && !held && self.pending_probe.is_none() {
+                    // Look often until the game is found, then twice a second.
+                    let settling = now < self.settle_until || self.stabilizer.current().is_none();
+                    self.next_probe = now + Duration::from_millis(if settling { 150 } else { 500 });
+                    self.start_probe()?;
                 }
                 self.stabilizer.current()
             }
@@ -694,16 +846,20 @@ impl Engine {
         Ok(self.with_native(rect, detected))
     }
 
-    fn with_native(&self, rect: Rect, d: Option<Detection>) -> (Rect, (i32, i32)) {
+    fn with_native(&mut self, rect: Rect, d: Option<Detection>) -> (Rect, (i32, i32)) {
+        self.native_estimated = false;
         let native = match (self.config.native_override, self.config.native_detect, d) {
             (Some(n), _, _) => n,
-            (
-                None,
-                true,
-                Some(Detection {
-                    native: Some(n), ..
-                }),
-            ) => n,
+            (None, true, Some(Detection { native: Some(n), .. })) if n.0 < rect.w || n.1 < rect.h => n,
+            (None, true, _) => {
+                // The original resolution couldn't be measured (menus, apps, smoothly scaled
+                // games). Retro shaders draw their scanlines and LCD grids per input pixel, so
+                // at full screen resolution they're invisible and very expensive. Use a
+                // retro-sized estimate instead: a whole-number downscale to about 270 lines.
+                self.native_estimated = true;
+                let k = ((rect.h as f32 / ESTIMATE_LINES as f32).round() as i32).max(1);
+                (rect.w / k, rect.h / k)
+            }
             _ => (rect.w, rect.h),
         };
         // Keep render targets within what any GLES 3 GPU supports.
@@ -711,7 +867,9 @@ impl Engine {
     }
 
     /// Read the full capture back and look for the game's image.
-    fn probe(&mut self) -> Result<Option<Detection>> {
+    /// Copy the capture into a pixel buffer without waiting for the GPU. A synchronous
+    /// readback of the whole screen stalled the GPU and stuttered every app twice a second.
+    fn start_probe(&mut self) -> Result<()> {
         let cap = self.capture.as_ref().unwrap();
         let (w, h, tex) = (cap.w, cap.h, cap.tex.unwrap());
         if self.probe.as_ref().map(|p| (p.w, p.h)) != Some((w, h)) {
@@ -720,13 +878,61 @@ impl Engine {
             }
             self.probe = Some(unsafe { Target::new(&self.gl, w, h)? });
         }
-        let probe = self.probe.as_ref().unwrap();
-        let t = Instant::now();
+        let bytes = w * h * 4;
         unsafe {
+            let gl = &self.gl;
+            let pbo = match self.probe_pbo {
+                Some((b, size)) if size == bytes => b,
+                other => {
+                    if let Some((b, _)) = other {
+                        gl.delete_buffer(b);
+                    }
+                    let b = gl.create_buffer().map_err(|e| anyhow!(e))?;
+                    gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(b));
+                    gl.buffer_data_size(glow::PIXEL_PACK_BUFFER, bytes, glow::STREAM_READ);
+                    gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+                    self.probe_pbo = Some((b, bytes));
+                    b
+                }
+            };
+            let probe = self.probe.as_ref().unwrap();
             // A negative height draws the capture upside down, so the readback (which
             // starts at the bottom row) comes out top-down without a CPU flip.
-            self.gfx.crop(&self.gl, tex, [0.0, 1.0, 1.0, -1.0], probe);
-            probe.read_into(&self.gl, &mut self.probe_buf);
+            self.gfx.crop(gl, tex, [0.0, 1.0, 1.0, -1.0], probe);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(probe.fbo));
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(pbo));
+            gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::BufferOffset(0));
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
+            let fence = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).map_err(|e| anyhow!(e))?;
+            self.pending_probe = Some((fence, w, h));
+        }
+        Ok(())
+    }
+
+    /// Read a finished probe, if the GPU is done with it. Never waits.
+    fn finish_probe(&mut self) -> Option<Option<Detection>> {
+        let (fence, w, h) = self.pending_probe?;
+        let (pbo, bytes) = self.probe_pbo?;
+        unsafe {
+            let gl = &self.gl;
+            let state = gl.client_wait_sync(fence, 0, 0);
+            if state != glow::ALREADY_SIGNALED && state != glow::CONDITION_SATISFIED {
+                return None;
+            }
+            gl.delete_sync(fence);
+            self.pending_probe = None;
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(pbo));
+            let ptr = gl.map_buffer_range(glow::PIXEL_PACK_BUFFER, 0, bytes, glow::MAP_READ_BIT);
+            if ptr.is_null() {
+                gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+                return None;
+            }
+            self.probe_buf.clear();
+            self.probe_buf.extend_from_slice(std::slice::from_raw_parts(ptr, bytes as usize));
+            gl.unmap_buffer(glow::PIXEL_PACK_BUFFER);
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
         }
         let frame = detect::Frame {
             data: &self.probe_buf,
@@ -734,9 +940,7 @@ impl Engine {
             height: h as usize,
             stride: w as usize * 4,
         };
-        let d = detect::detect(&frame, self.config.threshold);
-        log::debug!("probe {:?} in {:?}", d, t.elapsed());
-        Ok(d)
+        Some(detect::detect(&frame, self.config.threshold))
     }
 
     fn ensure_target(slot: &mut Option<Target>, gl: &glow::Context, w: i32, h: i32) -> Result<()> {
@@ -880,6 +1084,7 @@ impl Engine {
         }
         st.content = Some(area);
         st.native = Some((nw, nh));
+        st.native_estimated = self.native_estimated;
         st.output_rect = Some(dst);
         st.fps = *fps;
         st.frame_ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -916,6 +1121,12 @@ impl Engine {
     fn shutdown(&mut self) {
         self.chain = None;
         let _ = self.set_output(None);
+        let _ = self.set_preview(None);
+        unsafe {
+            for t in [self.preview_src.take(), self.preview_shaded.take()].into_iter().flatten() {
+                t.delete(&self.gl);
+            }
+        }
         self.release_capture();
         unsafe {
             for t in [self.source.take(), self.shaded.take(), self.probe.take()]
@@ -925,6 +1136,12 @@ impl Engine {
                 t.delete(&self.gl);
             }
             self.gfx.delete(&self.gl);
+            if let Some((fence, _, _)) = self.pending_probe.take() {
+                self.gl.delete_sync(fence);
+            }
+            if let Some((b, _)) = self.probe_pbo.take() {
+                self.gl.delete_buffer(b);
+            }
         }
         self.status.lock().unwrap().running = false;
     }
