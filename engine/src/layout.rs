@@ -119,6 +119,9 @@ mod tests {
     #[test]
     fn match_is_content() {
         let content = Rect::new(10, 20, 30, 40);
-        assert_eq!(output_rect(OutputMode::Match, 1920, 1080, content, (1, 1)), content);
+        assert_eq!(
+            output_rect(OutputMode::Match, 1920, 1080, content, (1, 1)),
+            content
+        );
     }
 }

@@ -3,7 +3,11 @@ package com.shaderlay.app.debug
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.util.Log
+import com.shaderlay.app.ShaderlayApp
 import com.shaderlay.app.core.AreaConfig
+import com.shaderlay.app.shaders.ShaderLibrary
+import kotlinx.coroutines.launch
 import com.shaderlay.app.core.Session
 import com.shaderlay.app.service.OverlayService
 import org.json.JSONObject
@@ -20,6 +24,16 @@ class DebugReceiver : BroadcastReceiver() {
             "shaderlay.debug.PRESET" -> Session.selectPreset(intent.getStringExtra("path"))
             "shaderlay.debug.CONFIG" -> intent.getStringExtra("json")?.let {
                 Session.setConfig(AreaConfig.fromJson(JSONObject(it)))
+            }
+            "shaderlay.debug.DOWNLOAD" -> {
+                val app = context.applicationContext as ShaderlayApp
+                val url = intent.getStringExtra("url") ?: ShaderLibrary.REPO_ZIP
+                val pending = goAsync()
+                app.appScope.launch {
+                    val err = app.library.downloadFull(url) { _, _ -> }
+                    Log.i("DebugReceiver", "download: ${err ?: "ok"}, ${app.library.presets.value.size} presets")
+                    pending.finish()
+                }
             }
         }
     }

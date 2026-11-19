@@ -1,182 +1,97 @@
-# Shaderlay - Android Overlay App
+# Shaderlay
 
-[![Android CI/CD](https://github.com/mattakins/Shaderlay/workflows/Android%20CI/CD/badge.svg)](https://github.com/mattakins/Shaderlay/actions)
-[![Release](https://img.shields.io/github/v/release/mattakins/Shaderlay)](https://github.com/mattakins/Shaderlay/releases)
-[![API Level](https://img.shields.io/badge/API-26%2B-brightgreen.svg)](https://android-arsenal.com/api?level=26)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+RetroArch slang shaders over any app on Android: CRT, LCD and scanline effects on top of standalone emulators and Android games.
 
-A system-wide shader overlay application for Android that applies RetroArch slang shaders on top of all content displayed on the screen.
+Built for retro handhelds (Retroid, Anbernic, AYN, AYANEO) on Android 12 and newer.
 
-![Shaderlay Demo](docs/demo.gif)
+## How it works
+
+1. **Capture.** Android's screen capture mirrors the display into a GPU buffer, with no copy.
+2. **Find the game.** Shaderlay finds the game's image on screen and its original resolution. Emulators that scale with whole-number nearest-neighbor only change color every *k* pixels, which gives the scale away.
+3. **Shade.** The game area is cropped and scaled back to its original pixels, then run through [librashader](https://github.com/SnowflakePowered/librashader), the same slang shader runtime RetroArch's presets are written for.
+4. **Draw.** The result goes to an accessibility overlay that:
+   - draws at full opacity;
+   - lets touches through;
+   - is left out of the screen capture, so the shader never shades its own output.
 
 ## Features
 
-- **System-wide overlay**: Works over games, apps, and system UI using `TYPE_APPLICATION_OVERLAY`
-- **RetroArch slang shader compatibility**: Supports parsing and rendering of slang shader format
-- **Real-time shader processing**: Hardware-accelerated OpenGL ES rendering
-- **Performance optimization**: Shader compilation caching and configurable performance modes
-- **Transparency control**: Adjustable opacity for overlay effects
-- **Battery efficient**: Power-aware rendering with frame rate limiting
+- **Shaders.** 54 bundled presets picked for handhelds:
+  - CRT: zfast, crt-geom, Lottes, easymode, guest-advanced, royale-fast, and more.
+  - LCD grids and Game Boy/GBA/DS looks.
+  - Color correction.
+  - Sharp scaling.
+- **Full library.** One-tap download of all of libretro's slang-shaders (about 2,600 presets, 55 MB).
+- **Your folders.** Import any folder of `.slangp` presets, such as RetroArch's.
+- **Parameters.** Live editing of every shader parameter, saved per preset.
+- **Placement.** The shaded image can go:
+  - exactly over the game;
+  - at the largest whole-number scale, with bars on all sides;
+  - fitted to the screen;
+  - stretched to the screen.
+- **Per-app profiles**, switched automatically when an app comes to the front.
+- **Screenshots** that include the shader: a saved image of the shaded frame, or a normal system screenshot.
+- **Quick Settings tile** and notification controls.
+- **Layouts** for wide (16:9) screens, and for small or 4:3 screens like the Pocket Classic and Pocket Vert.
 
-## Architecture
+## Setup
 
-### Core Components
+1. Install the APK.
+2. Open Shaderlay and tap **Open Accessibility**, then turn on Shaderlay.
+   - On Android 13+, if the toggle is grayed out, open App info, tap ⋮, then **Allow restricted settings**.
+3. Tap **Start** and allow screen capture.
+4. Open a game.
 
-1. **OverlayService**: Manages the system overlay window using WindowManager
-2. **GLOverlaySurfaceView**: Transparent OpenGL surface for shader rendering
-3. **ShaderRenderer**: OpenGL ES 2.0 renderer with shader pipeline
-4. **ShaderManager**: Handles shader compilation and caching
-5. **Native Compiler**: C++ shader compilation using simplified glslang approach
-6. **SlangParser**: Parses RetroArch .slangp preset files
+For best results, set your emulator to integer or nearest-neighbor scaling with its own shaders off.
 
-### Shader Pipeline
+## Limits
 
-```
-Slang Shader → Native Compiler → GLSL → OpenGL Program → GPU Rendering
-```
+- **Android 12+ only.** Keeping the overlay out of the capture uses a SurfaceFlinger layer flag Android 11 doesn't have.
+- **Hidden API.** That flag isn't public API, so a vendor ROM could block it.
+- **Latency.** Screen capture adds a frame or two.
+- **DRM.** Protected video captures as black.
 
-### Performance Features
+## Building
 
-- **Shader Caching**: Compiled shaders cached to disk and memory
-- **Dynamic Quality**: Performance-aware quality adjustments
-- **Frame Rate Control**: Configurable FPS limits (30/60/120/unlimited)
-- **GPU Profiling**: Real-time performance monitoring
+Requirements:
+- JDK 17+
+- Android SDK with NDK 28.2
+- Rust stable with the `aarch64-linux-android` target
+- [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk)
 
-## Permissions
-
-- `SYSTEM_ALERT_WINDOW`: Required for overlay functionality
-- `FOREGROUND_SERVICE`: For persistent overlay service
-- `POST_NOTIFICATIONS`: Notification controls (Android 13+)
-
-## Supported Shaders
-
-### Built-in Effects
-- **CRT**: Classic CRT monitor simulation with curvature and scanlines
-- **Scanlines**: Horizontal scanline overlay effect
-- **LCD Grid**: LCD subpixel pattern simulation
-- **Passthrough**: No effect (transparency only)
-
-### Custom Shaders
-Place `.slangp` preset files in `assets/shaders/` directory.
-
-## Build Requirements
-
-- Android Studio Arctic Fox or later
-- Android NDK for native compilation
-- Minimum SDK: Android 8.0 (API 26)
-- Target SDK: Android 14 (API 34)
-
-## Configuration
-
-### Performance Modes
-- **High Quality**: Maximum visual fidelity
-- **Balanced**: Optimized for performance and quality
-- **Battery Saver**: Reduced quality for power efficiency
-
-### Settings
-- Shader selection
-- Opacity control (0-100%)
-- Performance mode
-- FPS limiting
-- Auto-start on boot
-
-## Technical Implementation
-
-### OpenGL ES Setup
-```kotlin
-setEGLContextClientVersion(2)
-setEGLConfigChooser(8, 8, 8, 8, 16, 0)
-holder.setFormat(PixelFormat.RGBA_8888)
-setZOrderOnTop(true)
-```
-
-### Shader Compilation
-```cpp
-// Native compilation pipeline
-GLSL Source → Preprocessing → Validation → GPU Program
-```
-
-### Overlay Window Configuration
-```kotlin
-WindowManager.LayoutParams().apply {
-    type = TYPE_APPLICATION_OVERLAY
-    format = PixelFormat.RGBA_8888
-    flags = FLAG_NOT_FOCUSABLE or FLAG_NOT_TOUCHABLE or FLAG_HARDWARE_ACCELERATED
-    width = MATCH_PARENT
-    height = MATCH_PARENT
-}
-```
-
-## Usage
-
-1. **Grant Permissions**: Allow overlay permission in system settings
-2. **Enable Overlay**: Toggle overlay switch in main activity
-3. **Configure Effects**: Adjust settings for desired visual effects
-4. **Performance Tuning**: Monitor FPS and adjust performance mode as needed
-
-## Limitations
-
-- Works on most apps and games
-- Cannot overlay on some system-critical windows (lockscreen, secure dialogs)
-- Performance impact varies based on shader complexity and device capabilities
-- Some anti-cheat systems may detect overlays
-
-## 🚀 Getting Started
-
-### Download & Install
-1. **Download APK** from [Releases](https://github.com/mattakins/Shaderlay/releases)
-2. **Enable unknown sources** in Android settings
-3. **Install the APK** and launch the app
-4. **Grant overlay permission** when prompted
-5. **Choose a shader** in settings and enable overlay
-
-### Building from Source
 ```bash
-git clone https://github.com/mattakins/Shaderlay.git
-cd Shaderlay
 ./gradlew assembleDebug
 ```
 
-## 🤝 Contributing
+Gradle builds the Rust engine (`engine/`) with cargo-ndk before packaging. Engine unit tests run on the host:
 
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+```bash
+cd engine && cargo test --lib
+```
 
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
+To refresh the bundled shaders from a slang-shaders checkout:
 
-## 📋 Roadmap
+```bash
+python3 tools/bundle_shaders.py ../slang-shaders app/src/main/assets/shaders tools/bundled-presets.txt
+```
 
-- [ ] Vulkan support for modern devices
-- [ ] Real-time shader parameter adjustment
-- [ ] Shader hot-loading from external sources
-- [ ] Advanced multi-pass shader chains
-- [ ] Custom shader editor interface
-- [ ] Performance profiling tools
+## Project layout
 
-## 🐛 Known Issues
+| Path | What |
+|---|---|
+| `engine/` | Rust: EGL/GLES setup, zero-copy capture import, game detection, librashader filter chain, JNI |
+| `app/src/main/java/.../service/` | Capture service, accessibility overlay, Quick Settings tile |
+| `app/src/main/java/.../core/` | Session controller and per-app profiles |
+| `app/src/main/java/.../shaders/` | Shader library: bundled, downloaded and imported presets |
+| `app/src/main/java/.../ui/` | Compose UI |
+| `app/src/debug/` | Test pattern and adb hooks for QA |
 
-- Some anti-cheat systems may detect overlays
-- Complex shaders may impact battery life on older devices
-- Certain system dialogs cannot be overlaid (security limitation)
+## Licenses
 
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-
-## 🙏 Acknowledgments
-
-- [RetroArch](https://www.retroarch.com/) for the slang shader format
-- [libretro/slang-shaders](https://github.com/libretro/slang-shaders) for shader examples
-- Android OpenGL ES documentation and community
-
-## 📞 Support
-
-- **Issues**: [GitHub Issues](https://github.com/mattakins/Shaderlay/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/mattakins/Shaderlay/discussions)
-
----
-
-**⭐ Star this repository if you find it useful!**
+| Component | License |
+|---|---|
+| Shaderlay | MIT |
+| [librashader](https://github.com/SnowflakePowered/librashader) | MPL-2.0 |
+| [slang-shaders](https://github.com/libretro/slang-shaders) | Each shader carries its own license, mostly GPL, MIT or public domain; see its file header |
+| [Inter](https://rsms.me/inter/) | SIL Open Font License 1.1 |
+| [HiddenApiBypass](https://github.com/LSPosed/AndroidHiddenApiBypass) | Apache-2.0 |

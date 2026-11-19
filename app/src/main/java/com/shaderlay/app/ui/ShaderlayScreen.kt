@@ -360,6 +360,15 @@ private fun NowShading(state: SessionState, presets: List<Preset>, compact: Bool
             GameAreaDiagram(state.status, state.running, state.profile.config, 220)
             AreaFacts(state)
         }
+        AnimatedVisibility(state.editingUsesSensors, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Reacts to tilt", style = Type.bodyMedium)
+                    Text("Light and glare follow how you hold the device.", style = Type.small)
+                }
+                TextAction("Recenter") { Session.recenterTilt() }
+            }
+        }
         val err = state.startError ?: state.presetError ?: state.status?.error
         AnimatedVisibility(err != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Text(
@@ -816,7 +825,7 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
         LibraryRow("Included", "${counts[Source.Bundled] ?: 0} presets picked for handhelds")
         LibraryRow(
             "Full libretro library",
-            if (hasFull) "${counts[Source.Full] ?: 0} presets installed" else "About 2,000 presets · roughly 80 MB download",
+            if (hasFull) "${counts[Source.Full] ?: 0} presets installed" else "About 2,600 presets · 55 MB download",
         ) {
             if (hasFull && progress == null) TextAction("Remove") { scope.launch { library.removeFull(); hasFull = false } }
             SecondaryPill(if (hasFull) "Update" else "Download", enabled = progress == null) {

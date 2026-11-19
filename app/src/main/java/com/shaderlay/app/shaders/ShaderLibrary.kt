@@ -82,12 +82,12 @@ class ShaderLibrary(private val context: Context) {
     }
 
     /** Download the full libretro slang-shaders library. [progress] gets bytes downloaded. */
-    suspend fun downloadFull(progress: (Long, Long) -> Unit): String? = withContext(Dispatchers.IO) {
+    suspend fun downloadFull(url: String = REPO_ZIP, progress: (Long, Long) -> Unit): String? = withContext(Dispatchers.IO) {
         val tmp = File(root, "full.tmp")
         tmp.deleteRecursively()
         tmp.mkdirs()
         try {
-            val conn = URL(REPO_ZIP).openConnection() as HttpURLConnection
+            val conn = URL(url).openConnection() as HttpURLConnection
             conn.connectTimeout = 15000
             conn.readTimeout = 30000
             conn.instanceFollowRedirects = true
@@ -113,7 +113,7 @@ class ShaderLibrary(private val context: Context) {
                     }
                 }
             }
-            File(tmp, MARKER).writeText(REPO_ZIP)
+            File(tmp, MARKER).writeText(url)
             fullDir.deleteRecursively()
             if (!tmp.renameTo(fullDir)) return@withContext "Couldn't install the library"
             rescan()

@@ -31,6 +31,9 @@ object NativeEngine {
 
     external fun nativeSetParameter(id: String, value: Float)
 
+    /** Screen-space accelerometer xyz, gyroscope xyz, resting accelerometer xyz. */
+    external fun nativeSetSensors(values: FloatArray)
+
     external fun nativeSetConfig(json: String)
 
     external fun nativeResetDetection()

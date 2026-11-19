@@ -79,10 +79,14 @@ val buildEngine by tasks.registering(Exec::class) {
             into(outDir.resolve("arm64-v8a"))
         }
     }
-    val toolchain = "$home/.rustup/toolchains/stable-${if (System.getProperty("os.arch") == "aarch64") "aarch64" else "x86_64"}-apple-darwin/bin"
-    environment("PATH", "$toolchain:$home/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:" + System.getenv("PATH"))
+    // Prefer rustup's stable toolchain directly: a Homebrew rustc earlier on PATH can be too old.
+    val toolchain = File("$home/.rustup/toolchains").listFiles()
+        ?.firstOrNull { it.name.startsWith("stable-") }?.resolve("bin")
+    val cargo = listOfNotNull(toolchain?.resolve("cargo"), File("$home/.cargo/bin/cargo"))
+        .firstOrNull { it.exists() }?.absolutePath ?: "cargo"
+    environment("PATH", listOfNotNull(toolchain?.path, "$home/.cargo/bin", System.getenv("PATH")).joinToString(":"))
     commandLine(
-        "$toolchain/cargo", "ndk",
+        cargo, "ndk",
         "-t", "arm64-v8a", "-P", "30",
         "-o", outDir.absolutePath,
         "build", "--release",

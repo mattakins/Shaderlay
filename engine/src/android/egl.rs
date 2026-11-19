@@ -36,14 +36,22 @@ impl Egl {
         egl.initialize(display).context("eglInitialize")?;
 
         let attribs = [
-            egl::RENDERABLE_TYPE, egl::OPENGL_ES3_BIT,
-            egl::SURFACE_TYPE, egl::WINDOW_BIT | egl::PBUFFER_BIT,
-            egl::RED_SIZE, 8,
-            egl::GREEN_SIZE, 8,
-            egl::BLUE_SIZE, 8,
-            egl::ALPHA_SIZE, 8,
-            egl::DEPTH_SIZE, 0,
-            egl::STENCIL_SIZE, 0,
+            egl::RENDERABLE_TYPE,
+            egl::OPENGL_ES3_BIT,
+            egl::SURFACE_TYPE,
+            egl::WINDOW_BIT | egl::PBUFFER_BIT,
+            egl::RED_SIZE,
+            8,
+            egl::GREEN_SIZE,
+            8,
+            egl::BLUE_SIZE,
+            8,
+            egl::ALPHA_SIZE,
+            8,
+            egl::DEPTH_SIZE,
+            0,
+            egl::STENCIL_SIZE,
+            0,
             egl::NONE,
         ];
         let config = egl
@@ -53,7 +61,12 @@ impl Egl {
 
         egl.bind_api(egl::OPENGL_ES_API).context("eglBindAPI")?;
         let context = egl
-            .create_context(display, config, None, &[egl::CONTEXT_CLIENT_VERSION, 3, egl::NONE])
+            .create_context(
+                display,
+                config,
+                None,
+                &[egl::CONTEXT_CLIENT_VERSION, 3, egl::NONE],
+            )
             .context("eglCreateContext")?;
         let pbuffer = egl
             .create_pbuffer_surface(display, config, &[egl::WIDTH, 1, egl::HEIGHT, 1, egl::NONE])
@@ -104,7 +117,9 @@ impl Egl {
     }
 
     pub fn swap(&self, s: egl::Surface) -> Result<()> {
-        self.egl.swap_buffers(self.display, s).context("eglSwapBuffers")
+        self.egl
+            .swap_buffers(self.display, s)
+            .context("eglSwapBuffers")
     }
 
     pub fn load_gl(&self) -> glow::Context {

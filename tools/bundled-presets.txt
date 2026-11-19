@@ -40,6 +40,9 @@ handheld/ags001.slangp
 handheld/nds-lcd-grid-v2.slangp
 handheld/3ds-lcd-grid-v2.slangp
 handheld/lcd1x_psp.slangp
+# Tilt-reactive (accelerometer)
+handheld/sunlight_shimmer.slangp
+handheld/glare.slangp
 handheld/color-mod/gbc-color.slangp
 handheld/color-mod/gba-color.slangp
 handheld/color-mod/nds-color.slangp

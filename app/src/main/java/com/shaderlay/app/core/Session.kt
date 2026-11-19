@@ -74,6 +74,8 @@ data class SessionState(
     val editingKey: String = ProfileStore.DEFAULT,
     val profile: Profile = Profile(),
     val params: List<ShaderParam> = emptyList(),
+    /** Whether the edited profile's shader reacts to tilt. */
+    val editingUsesSensors: Boolean = false,
     val paramsError: String? = null,
     val presetError: String? = null,
     val loadingPreset: Boolean = false,
@@ -95,12 +97,15 @@ object Session {
     private var statusJob: Job? = null
     private var appliedPreset: String? = UNSET
     private var ownUiVisible = true
+    private lateinit var motion: MotionSensors
+    private var activeUsesSensors = false
 
     /** Packages that never change the active profile (shade, keyboards). */
     private val transientPackages = setOf("com.android.systemui", "android")
 
     fun init(context: Context) {
         store = ProfileStore(context)
+        motion = MotionSensors(context)
         appPackage = context.packageName
         edit(ProfileStore.DEFAULT)
     }
@@ -134,6 +139,8 @@ object Session {
     fun onEngineStopped() {
         statusJob?.cancel()
         _state.update { it.copy(running = false, starting = false, status = null, shading = false) }
+        activeUsesSensors = false
+        motion.stop()
     }
 
     // ---- Overlay service ----
@@ -178,7 +185,16 @@ object Session {
             Log.i(TAG, "shading=$shading app=${s.foregroundPackage} ownUi=$ownUi profile=${s.profileKey}")
             _state.update { it.copy(shading = shading) }
         }
+        updateMotion()
     }
+
+    /** Run the motion sensors only while a shader that reads them is on screen. */
+    private fun updateMotion() {
+        val s = _state.value
+        if (s.shading && activeUsesSensors) motion.start() else motion.stop()
+    }
+
+    fun recenterTilt() = motion.recenter()
 
     // ---- Applying profiles to the engine ----
 
@@ -190,9 +206,12 @@ object Session {
             _state.update { it.copy(loadingPreset = true, presetError = null) }
             val json = withContext(Dispatchers.IO) { NativeEngine.nativeLoadPreset(profile.preset) }
             appliedPreset = profile.preset
-            val err = JSONObject(json).optString("error").ifEmpty { null }
+            val o = JSONObject(json)
+            val err = o.optString("error").ifEmpty { null }
             if (err != null) Log.w(TAG, "preset failed: $err")
+            activeUsesSensors = o.optBoolean("usesSensors", false)
             _state.update { it.copy(loadingPreset = false, presetError = err) }
+            updateMotion()
         }
         profile.paramsFor(profile.preset).forEach { (id, v) -> NativeEngine.nativeSetParameter(id, v) }
     }
@@ -208,7 +227,7 @@ object Session {
     private fun loadParams(profile: Profile) {
         val preset = profile.preset
         if (preset == null) {
-            _state.update { it.copy(params = emptyList(), paramsError = null) }
+            _state.update { it.copy(params = emptyList(), paramsError = null, editingUsesSensors = false) }
             return
         }
         scope.launch {
@@ -216,7 +235,7 @@ object Session {
             val o = JSONObject(json)
             if (_state.value.profile.preset != preset) return@launch
             if (o.has("error")) {
-                _state.update { it.copy(params = emptyList(), paramsError = o.getString("error")) }
+                _state.update { it.copy(params = emptyList(), paramsError = o.getString("error"), editingUsesSensors = false) }
                 return@launch
             }
             val overrides = profile.paramsFor(preset)
@@ -234,7 +253,9 @@ object Session {
                     value = overrides[id] ?: p.getDouble("initial").toFloat(),
                 )
             }
-            _state.update { it.copy(params = params, paramsError = null) }
+            _state.update {
+                it.copy(params = params, paramsError = null, editingUsesSensors = o.optBoolean("usesSensors", false))
+            }
         }
     }
 

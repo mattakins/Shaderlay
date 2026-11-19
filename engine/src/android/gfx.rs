@@ -59,7 +59,10 @@ unsafe fn compile(gl: &glow::Context, frag: &str) -> Result<Program> {
     }
     gl.link_program(program);
     if !gl.get_program_link_status(program) {
-        return Err(anyhow!("program link: {}", gl.get_program_info_log(program)));
+        return Err(anyhow!(
+            "program link: {}",
+            gl.get_program_info_log(program)
+        ));
     }
     Ok(Program {
         program,

@@ -27,7 +27,10 @@ fn jstr(env: &mut JNIEnv, s: &JString) -> Option<String> {
 
 fn to_jstring(env: &mut JNIEnv, s: Option<String>) -> jstring {
     match s {
-        Some(s) => env.new_string(s).map(|j| j.into_raw()).unwrap_or(std::ptr::null_mut()),
+        Some(s) => env
+            .new_string(s)
+            .map(|j| j.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
         None => std::ptr::null_mut(),
     }
 }
@@ -125,11 +128,34 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeLoadPres
     let path = jstr(&mut env, &path).map(PathBuf::from);
     let result = with_engine(|h| h.request(|tx| Cmd::LoadPreset(path, tx)));
     let json = match result {
-        Some(Ok(Ok(params))) => serde_json::json!({ "params": params }),
+        Some(Ok(Ok((params, sensors)))) => {
+            serde_json::json!({ "params": params, "usesSensors": sensors })
+        }
         Some(Ok(Err(e))) | Some(Err(e)) => serde_json::json!({ "error": format!("{e:#}") }),
         None => serde_json::json!({ "error": "engine not running" }),
     };
     to_jstring(&mut env, Some(json.to_string()))
+}
+
+/// Motion readings in screen space: accelerometer (m/s², gravity included), gyroscope (rad/s),
+/// and the resting accelerometer reading the shader measures tilt against.
+#[no_mangle]
+pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeSetSensors(
+    env: JNIEnv,
+    _this: JObject,
+    values: jni::objects::JFloatArray,
+) {
+    let mut v = [0f32; 9];
+    if env.get_float_array_region(&values, 0, &mut v).is_err() {
+        return;
+    }
+    with_engine(|h| {
+        *h.sensors.lock().unwrap() = engine::Sensors {
+            accelerometer: [v[0], v[1], v[2]],
+            gyroscope: [v[3], v[4], v[5]],
+            accelerometer_rest: [v[6], v[7], v[8]],
+        };
+    });
 }
 
 /// Parameter metadata for a preset, without needing the renderer.
@@ -139,10 +165,14 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativePresetPa
     _this: JObject,
     path: JString,
 ) -> jstring {
-    use librashader::presets::{ShaderFeatures, ShaderPreset};
-    let Some(path) = jstr(&mut env, &path) else { return std::ptr::null_mut() };
+    use librashader::presets::ShaderPreset;
+    let Some(path) = jstr(&mut env, &path) else {
+        return std::ptr::null_mut();
+    };
+    let mut sensors = false;
     let result = (|| -> anyhow::Result<Vec<engine::Param>> {
-        let preset = ShaderPreset::try_parse(&path, ShaderFeatures::ORIGINAL_ASPECT_UNIFORMS)?;
+        let preset = ShaderPreset::try_parse(&path, engine::features())?;
+        sensors = engine::uses_sensors(&preset);
         let mut params: Vec<_> = librashader::presets::get_parameter_meta(&preset)?
             .map(|m| engine::Param {
                 id: m.id.to_string(),
@@ -158,7 +188,7 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativePresetPa
         Ok(params)
     })();
     let json = match result {
-        Ok(params) => serde_json::json!({ "params": params }),
+        Ok(params) => serde_json::json!({ "params": params, "usesSensors": sensors }),
         Err(e) => serde_json::json!({ "error": format!("{e:#}") }),
     };
     to_jstring(&mut env, Some(json.to_string()))
@@ -182,7 +212,9 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeSetConfi
     _this: JObject,
     json: JString,
 ) {
-    let Some(json) = jstr(&mut env, &json) else { return };
+    let Some(json) = jstr(&mut env, &json) else {
+        return;
+    };
     match serde_json::from_str::<Config>(&json) {
         Ok(c) => {
             with_engine(|h| h.tx.send(Cmd::Config(c)));
@@ -214,7 +246,9 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeSnapshot
     _this: JObject,
     path: JString,
 ) -> jstring {
-    let Some(path) = jstr(&mut env, &path) else { return std::ptr::null_mut() };
+    let Some(path) = jstr(&mut env, &path) else {
+        return std::ptr::null_mut();
+    };
     let r = with_engine(|h| h.request(|tx| Cmd::Snapshot(PathBuf::from(path), tx)));
     let err = match r {
         Some(Ok(Ok(()))) => None,
@@ -238,5 +272,9 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeIsRunnin
     _env: JNIEnv,
     _this: JObject,
 ) -> jboolean {
-    if ENGINE.lock().unwrap().is_some() { JNI_TRUE } else { JNI_FALSE }
+    if ENGINE.lock().unwrap().is_some() {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
 }

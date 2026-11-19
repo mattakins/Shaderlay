@@ -196,7 +196,12 @@ mod tests {
     #[test]
     fn gbc_integer_scaled() {
         let (buf, rect) = synth(1920, 1080, 160, 144, 7, 7);
-        let f = Frame { data: &buf, width: 1920, height: 1080, stride: 1920 * 4 };
+        let f = Frame {
+            data: &buf,
+            width: 1920,
+            height: 1080,
+            stride: 1920 * 4,
+        };
         let d = detect(&f, 16).unwrap();
         assert_eq!(d.rect, rect);
         assert_eq!(d.native, (160, 144));
@@ -205,7 +210,12 @@ mod tests {
     #[test]
     fn non_square_pixels() {
         let (buf, rect) = synth(1920, 1080, 256, 224, 5, 4);
-        let f = Frame { data: &buf, width: 1920, height: 1080, stride: 1920 * 4 };
+        let f = Frame {
+            data: &buf,
+            width: 1920,
+            height: 1080,
+            stride: 1920 * 4,
+        };
         let d = detect(&f, 16).unwrap();
         assert_eq!(d.rect, rect);
         assert_eq!(d.native, (256, 224));
@@ -214,14 +224,25 @@ mod tests {
     #[test]
     fn all_black_is_none() {
         let buf = vec![0u8; 64 * 64 * 4];
-        let f = Frame { data: &buf, width: 64, height: 64, stride: 256 };
+        let f = Frame {
+            data: &buf,
+            width: 64,
+            height: 64,
+            stride: 256,
+        };
         assert!(detect(&f, 16).is_none());
     }
 
     #[test]
     fn stabilizer_resists_dark_scene() {
-        let big = Detection { rect: Rect::new(0, 0, 100, 100), native: (10, 10) };
-        let small = Detection { rect: Rect::new(10, 10, 50, 50), native: (5, 5) };
+        let big = Detection {
+            rect: Rect::new(0, 0, 100, 100),
+            native: (10, 10),
+        };
+        let small = Detection {
+            rect: Rect::new(10, 10, 50, 50),
+            native: (5, 5),
+        };
         let mut s = Stabilizer::default();
         assert!(!s.push(Some(big)));
         assert!(s.push(Some(big)));

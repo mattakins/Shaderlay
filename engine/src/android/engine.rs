@@ -84,7 +84,8 @@ pub struct Param {
 pub enum Cmd {
     CaptureSize(i32, i32, Sender<Result<NativeWindow>>),
     Output(Option<(NativeWindow, i32, i32)>, Sender<()>),
-    LoadPreset(Option<PathBuf>, Sender<Result<Vec<Param>>>),
+    /// Replies with the parameters and whether the preset reads the motion sensors.
+    LoadPreset(Option<PathBuf>, Sender<Result<(Vec<Param>, bool)>>),
     SetParam(String, f32),
     Config(Config),
     ResetDetection,
@@ -94,9 +95,35 @@ pub enum Cmd {
     Quit,
 }
 
+/// Motion readings in screen space (x right, y up, z out of the screen), updated by the app.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Sensors {
+    pub accelerometer: [f32; 3],
+    pub gyroscope: [f32; 3],
+    pub accelerometer_rest: [f32; 3],
+}
+
+/// Shader features we provide uniforms for.
+pub fn features() -> ShaderFeatures {
+    ShaderFeatures::ORIGINAL_ASPECT_UNIFORMS
+        | ShaderFeatures::FRAMETIME_UNIFORMS
+        | ShaderFeatures::SENSOR_UNIFORMS
+}
+
+/// Whether any pass of `preset` reads the motion sensors.
+pub fn uses_sensors(preset: &ShaderPreset) -> bool {
+    preset.passes.iter().any(|p| {
+        librashader::preprocess::ShaderSource::load(&p.path, preset.features).is_ok_and(|s| {
+            let src = |t: &str| t.contains("Accelerometer") || t.contains("Gyroscope");
+            src(&s.vertex) || src(&s.fragment)
+        })
+    })
+}
+
 pub struct Handle {
     pub tx: Sender<Cmd>,
     pub status: Arc<Mutex<Status>>,
+    pub sensors: Arc<Mutex<Sensors>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -104,12 +131,14 @@ impl Handle {
     pub fn start() -> Result<Self> {
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
+        let sensors = Arc::new(Mutex::new(Sensors::default()));
         let (ready_tx, ready_rx) = channel();
         let st = status.clone();
+        let se = sensors.clone();
         let loop_tx = tx.clone();
         let thread = std::thread::Builder::new()
             .name("shaderlay-render".into())
-            .spawn(move || match Engine::new(loop_tx, st) {
+            .spawn(move || match Engine::new(loop_tx, st, se) {
                 Ok(mut e) => {
                     let _ = ready_tx.send(Ok(()));
                     e.run(rx);
@@ -119,13 +148,21 @@ impl Handle {
                 }
             })?;
         ready_rx.recv()??;
-        Ok(Self { tx, status, thread: Some(thread) })
+        Ok(Self {
+            tx,
+            status,
+            sensors,
+            thread: Some(thread),
+        })
     }
 
     pub fn request<T>(&self, make: impl FnOnce(Sender<T>) -> Cmd) -> Result<T> {
         let (tx, rx) = channel();
-        self.tx.send(make(tx)).map_err(|_| anyhow!("engine stopped"))?;
-        rx.recv_timeout(Duration::from_secs(30)).map_err(|_| anyhow!("engine timed out"))
+        self.tx
+            .send(make(tx))
+            .map_err(|_| anyhow!("engine stopped"))?;
+        rx.recv_timeout(Duration::from_secs(30))
+            .map_err(|_| anyhow!("engine timed out"))
     }
 }
 
@@ -179,10 +216,16 @@ struct Engine {
     skip_frames: u32,
     detect_holdoff: Option<Instant>,
     has_frame: bool,
+    sensors: Arc<Mutex<Sensors>>,
+    last_frame: Instant,
 }
 
 impl Engine {
-    fn new(tx: Sender<Cmd>, status: Arc<Mutex<Status>>) -> Result<Self> {
+    fn new(
+        tx: Sender<Cmd>,
+        status: Arc<Mutex<Status>>,
+        sensors: Arc<Mutex<Sensors>>,
+    ) -> Result<Self> {
         let egl = Egl::new()?;
         let gl = Arc::new(egl.load_gl());
         unsafe {
@@ -217,6 +260,8 @@ impl Engine {
             skip_frames: 0,
             detect_holdoff: None,
             has_frame: false,
+            sensors,
+            last_frame: Instant::now(),
         })
     }
 
@@ -374,29 +419,40 @@ impl Engine {
             self.status.lock().unwrap().output_size = (0, 0);
             return Ok(());
         };
-        let surface = self.egl.create_window_surface(window.ptr().as_ptr().cast())?;
+        let surface = self
+            .egl
+            .create_window_surface(window.ptr().as_ptr().cast())?;
         self.egl.make_current(Some(surface))?;
         let _ = self.egl.egl.swap_interval(self.egl.display, 0);
-        self.output = Some(Output { _window: window, surface, w, h });
+        self.output = Some(Output {
+            _window: window,
+            surface,
+            w,
+            h,
+        });
         self.status.lock().unwrap().output_size = (w, h);
         log::info!("output {w}x{h}");
         // Start transparent until a frame arrives.
         unsafe {
-            self.gfx.composite(&self.gl, None, (w, h), Rect::default(), [0.0; 4], false);
+            self.gfx
+                .composite(&self.gl, None, (w, h), Rect::default(), [0.0; 4], false);
         }
         self.egl.swap(surface)?;
         self.redraw();
         Ok(())
     }
 
-    fn load_preset(&mut self, path: Option<PathBuf>) -> Result<Vec<Param>> {
+    fn load_preset(&mut self, path: Option<PathBuf>) -> Result<(Vec<Param>, bool)> {
         self.chain = None;
         self.preset = None;
         self.status.lock().unwrap().preset = None;
-        let Some(path) = path else { return Ok(Vec::new()) };
+        let Some(path) = path else {
+            return Ok((Vec::new(), false));
+        };
 
-        let preset = ShaderPreset::try_parse(&path, ShaderFeatures::ORIGINAL_ASPECT_UNIFORMS)
+        let preset = ShaderPreset::try_parse(&path, features())
             .with_context(|| format!("parse {}", path.display()))?;
+        let sensors = uses_sensors(&preset);
         let meta: Vec<_> = librashader::presets::get_parameter_meta(&preset)
             .context("read parameters")?
             .collect();
@@ -443,11 +499,13 @@ impl Engine {
         params.sort_by(|a, b| a.id.cmp(&b.id));
         self.preset = Some(path.clone());
         self.status.lock().unwrap().preset = Some(path.display().to_string());
-        Ok(params)
+        Ok((params, sensors))
     }
 
     fn on_frame(&mut self) -> Result<()> {
-        let Some(cap) = self.capture.as_mut() else { return Ok(()) };
+        let Some(cap) = self.capture.as_mut() else {
+            return Ok(());
+        };
         let image = match cap.reader.acquire_latest_image() {
             Ok(AcquireResult::Image(img)) => img,
             Ok(_) => return Ok(()),
@@ -455,10 +513,14 @@ impl Engine {
         };
         if self.paused || self.skip_frames > 0 {
             // Keep the producer flowing but leave the screen frozen.
-            self.skip_frames = self.skip_frames.saturating_sub(if self.paused { 0 } else { 1 });
+            self.skip_frames = self
+                .skip_frames
+                .saturating_sub(if self.paused { 0 } else { 1 });
             return Ok(());
         }
-        let hb = image.hardware_buffer().context("AImage_getHardwareBuffer")?;
+        let hb = image
+            .hardware_buffer()
+            .context("AImage_getHardwareBuffer")?;
         let key = hb.as_ptr() as usize;
         if !cap.imports.contains_key(&key) {
             let img = self.egl.import(hb.as_ptr() as *const _)?;
@@ -549,9 +611,13 @@ impl Engine {
 
     fn render(&mut self) -> Result<()> {
         let started = Instant::now();
-        let Some(out) = self.output.as_ref() else { return Ok(()) };
+        let Some(out) = self.output.as_ref() else {
+            return Ok(());
+        };
         let (ow, oh, surface) = (out.w, out.h, out.surface);
-        let Some(tex) = self.capture.as_ref().and_then(|c| c.tex) else { return Ok(()) };
+        let Some(tex) = self.capture.as_ref().and_then(|c| c.tex) else {
+            return Ok(());
+        };
         let (cw, ch) = {
             let c = self.capture.as_ref().unwrap();
             (c.w, c.h)
@@ -580,7 +646,8 @@ impl Engine {
             area.h as f32 / ch as f32,
         ];
         unsafe {
-            self.gfx.crop(&self.gl, tex, crop, self.source.as_ref().unwrap());
+            self.gfx
+                .crop(&self.gl, tex, crop, self.source.as_ref().unwrap());
         }
 
         let background = match self.config.background.as_str() {
@@ -607,9 +674,21 @@ impl Engine {
             let viewport = Viewport::new_render_target_sized_origin(&output, None)
                 .map_err(|e| anyhow!("{e:?}"))?;
             self.frame_count += 1;
+            let now = Instant::now();
+            let delta_ms = now.duration_since(self.last_frame).as_millis().min(1000) as u32;
+            self.last_frame = now;
+            let s = *self.sensors.lock().unwrap();
+            let options = FrameOptions {
+                gyroscope: s.gyroscope,
+                accelerometer: s.accelerometer,
+                accelerometer_rest: s.accelerometer_rest,
+                frametime_delta: delta_ms,
+                frames_per_second: 60.0,
+                ..FrameOptions::default()
+            };
             unsafe {
                 chain
-                    .frame(&input, &viewport, self.frame_count, Some(&FrameOptions::default()))
+                    .frame(&input, &viewport, self.frame_count, Some(&options))
                     .map_err(|e| anyhow!("{e}"))?;
             }
             Some(shaded.tex)
@@ -658,8 +737,14 @@ impl Engine {
     }
 
     fn snapshot(&mut self, path: &std::path::Path) -> Result<()> {
-        let target = if self.chain.is_some() { &self.shaded } else { &self.source };
-        let t = target.as_ref().ok_or_else(|| anyhow!("nothing rendered yet"))?;
+        let target = if self.chain.is_some() {
+            &self.shaded
+        } else {
+            &self.source
+        };
+        let t = target
+            .as_ref()
+            .ok_or_else(|| anyhow!("nothing rendered yet"))?;
         if let Some(o) = &self.output {
             self.egl.make_current(Some(o.surface))?;
         }
@@ -683,7 +768,10 @@ impl Engine {
         let _ = self.set_output(None);
         self.release_capture();
         unsafe {
-            for t in [self.source.take(), self.shaded.take(), self.probe.take()].into_iter().flatten() {
+            for t in [self.source.take(), self.shaded.take(), self.probe.take()]
+                .into_iter()
+                .flatten()
+            {
                 t.delete(&self.gl);
             }
         }
