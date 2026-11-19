@@ -49,7 +49,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -96,10 +96,10 @@ fun ShaderlayScreen(
     onOpenAppInfo: () -> Unit,
     onImportFolder: () -> Unit,
 ) {
-    val state by Session.state.collectAsState()
-    val a11y by accessibilityOn.collectAsState()
-    val message by messages.collectAsState()
-    val presets by library.presets.collectAsState()
+    val state by Session.state.collectAsStateWithLifecycle()
+    val a11y by accessibilityOn.collectAsStateWithLifecycle()
+    val message by messages.collectAsStateWithLifecycle()
+    val presets by library.presets.collectAsStateWithLifecycle()
 
     LaunchedEffect(message) {
         if (message != null && !message!!.endsWith("…")) {
@@ -707,31 +707,45 @@ private fun BrowserPane(
 
 @Composable
 private fun PresetList(state: SessionState, library: ShaderLibrary) {
-    val presets by library.presets.collectAsState()
+    val presets by library.presets.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     val filtered = remember(presets, query) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) presets else presets.filter { q in it.name.lowercase() || q in it.category.lowercase() }
     }
+    // Category headers interleaved with presets, worked out once per list rather than on every
+    // recomposition: thousands of presets make this slow.
+    val rows: List<Any> = remember(filtered) {
+        buildList {
+            var lastHeader: String? = null
+            for (p in filtered) {
+                val header = prettyCategory(p)
+                if (header != lastHeader) {
+                    lastHeader = header
+                    add(header)
+                }
+                add(p)
+            }
+        }
+    }
+    val selected = state.profile.preset
     Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
         CompileBar(state)
         SearchField(query, "Search ${presets.size} shaders") { query = it }
         Spacer(Modifier.height(6.dp))
         LazyColumn(Modifier.fillMaxSize()) {
             item(key = "none") {
-                PresetRow("None", "The game as it is", state.profile.preset == null) { Session.selectPreset(null) }
+                PresetRow("None", "The game as it is", selected == null) { Session.selectPreset(null) }
             }
-            var lastHeader: String? = null
-            filtered.forEach { p ->
-                val header = prettyCategory(p)
-                if (header != lastHeader) {
-                    lastHeader = header
-                    item(key = "h:$header") {
-                        Text(header, style = Type.small, modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 4.dp))
-                    }
-                }
-                item(key = p.path) {
-                    PresetRow(p.name, null, state.profile.preset == p.path) { Session.selectPreset(p.path) }
+            items(
+                rows,
+                key = { if (it is Preset) it.path else "h:$it" },
+                contentType = { if (it is Preset) 1 else 0 },
+            ) { row ->
+                if (row is Preset) {
+                    PresetRow(row.name, null, selected == row.path) { Session.selectPreset(row.path) }
+                } else {
+                    Text(row as String, style = Type.small, modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 4.dp))
                 }
             }
             if (filtered.isEmpty()) {
@@ -894,7 +908,7 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
     var progress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
     var hasFull by remember { mutableStateOf(library.hasFullLibrary) }
     var imported by remember { mutableStateOf(library.importedFolders()) }
-    val presets by library.presets.collectAsState()
+    val presets by library.presets.collectAsStateWithLifecycle()
     LaunchedEffect(presets) { imported = library.importedFolders() }
     val counts = presets.groupingBy { it.source }.eachCount()
 
