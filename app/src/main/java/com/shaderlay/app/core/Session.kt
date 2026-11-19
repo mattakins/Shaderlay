@@ -108,7 +108,6 @@ object Session {
     val state: StateFlow<SessionState> = _state.asStateFlow()
     private var statusJob: Job? = null
     private var appliedPreset: String? = UNSET
-    private var ownUiVisible = true
     private lateinit var motion: MotionSensors
     private lateinit var settings: android.content.SharedPreferences
     private var activeUsesSensors = false
@@ -191,14 +190,6 @@ object Session {
     fun onForegroundApp(pkg: String, className: String? = null) {
         Log.d(TAG, "window: $pkg/$className")
         if (pkg in transientPackages || pkg.contains("inputmethod") || pkg.contains("keyboard")) return
-        if (pkg == appPackage && className != null && className.startsWith("com.shaderlay.app.")) {
-            // Our own settings screen hides the overlay; our test pattern doesn't.
-            val settings = className.endsWith(".ui.MainActivity") || className.endsWith(".ui.ProjectionActivity")
-            if (settings != ownUiVisible) {
-                ownUiVisible = settings
-                updateShading()
-            }
-        }
         if (pkg == _state.value.foregroundPackage) return
         val key = if (store.load(pkg) != null) pkg else ProfileStore.DEFAULT
         val changed = key != _state.value.profileKey
@@ -217,10 +208,10 @@ object Session {
     private fun updateShading() {
         val s = _state.value
         val profile = profileFor(s.profileKey)
-        val ownUi = s.foregroundPackage == appPackage && ownUiVisible
-        val shading = s.running && s.overlayConnected && profile.enabled && !ownUi
+        // System-wide: Shaderlay's own screen is shaded too, so changes preview live.
+        val shading = s.running && s.overlayConnected && profile.enabled
         if (shading != s.shading) {
-            Log.i(TAG, "shading=$shading app=${s.foregroundPackage} ownUi=$ownUi profile=${s.profileKey}")
+            Log.i(TAG, "shading=$shading app=${s.foregroundPackage} profile=${s.profileKey}")
             _state.update { it.copy(shading = shading) }
         }
         updateMotion()
