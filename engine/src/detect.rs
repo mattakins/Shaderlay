@@ -163,13 +163,96 @@ fn grow_to_known(
     grown.contains(&rect).then_some((grown, (kw, kh)))
 }
 
+/// A fractional scale along one axis (7.5x when an emulator fits 144 lines to a 1080-line
+/// screen with nearest-neighbor). Original pixels then alternate between two widths (7 and 8),
+/// so no whole number fits the color changes; find the factor and phase whose rounded pixel
+/// edges land exactly on them. `None` when nothing fits well enough.
+fn fractional_scale(transitions: &[usize]) -> Option<f64> {
+    if transitions.len() < MIN_TRANSITIONS {
+        return None;
+    }
+    let mut edges = transitions.to_vec();
+    edges.sort_unstable();
+    edges.dedup();
+    // The narrowest common gap between neighboring edges is one original pixel, rounded down.
+    // One-pixel gaps are rounding doubles (an edge drawn a row early in some columns), not
+    // original pixels; a rare narrower gap is a stray edge.
+    let mut counts = [0usize; MAX_SCALE + 1];
+    for w in edges.windows(2) {
+        counts[(w[1] - w[0]).min(MAX_SCALE)] += 1;
+    }
+    let common = (edges.len() / 20).max(3);
+    let narrowest = (2..MAX_SCALE).find(|&g| counts[g] >= common)?;
+    const PHASES: usize = 16;
+    let mut best: Option<(usize, f64)> = None;
+    let mut tied_to = 0.0;
+    let steps = 1000;
+    for i in 1..steps {
+        let s = narrowest as f64 + i as f64 / steps as f64;
+        let hits = (0..PHASES)
+            .map(|ph| {
+                let phase = ph as f64 / PHASES as f64;
+                // Screen x shows original pixel floor((x + 0.5) / s - phase); edge j sits at
+                // ceil(t) for t = (j + phase) * s - 0.5. Where t is a whole number the GPU's
+                // rounding can put the edge one pixel later, and it varies across the image,
+                // so accept t..=t+1. Positions are relative to the first edge.
+                let origin = (phase * s - 0.5).ceil();
+                edges
+                    .iter()
+                    .filter(|&&p| {
+                        let j = ((p as f64 + origin + 0.5) / s - phase).round();
+                        let d = p as f64 + origin - ((j + phase) * s - 0.5);
+                        (-1e-6..=1.0 + 1e-6).contains(&d)
+                    })
+                    .count()
+            })
+            .max()
+            .unwrap_or(0);
+        match best {
+            Some((h, _)) if hits < h => {}
+            Some((h, _)) if hits == h => tied_to = s,
+            _ => {
+                best = Some((hits, s));
+                tied_to = s;
+            }
+        }
+    }
+    let (hits, from) = best?;
+    (hits as f64 / edges.len() as f64 >= MIN_ALIGNED).then_some((from + tied_to) / 2.0)
+}
+
+/// With a fractional scale the emulator fits the image to the screen on one axis. If a known
+/// resolution at this scale fills the screen's width or height and holds what was found, use it.
+fn fit_to_known(rect: Rect, s: (f64, f64), native: (i32, i32), screen: (i32, i32)) -> Option<(Rect, (i32, i32))> {
+    let fills = |n: i32, k: f64, len: i32| ((n as f64 * k).round() as i32 - len).abs() <= 2;
+    let &(kw, kh) = KNOWN
+        .iter()
+        .filter(|&&(kw, kh)| kw + 1 >= native.0 && kh + 1 >= native.1)
+        .filter(|&&(kw, kh)| fills(kw, s.0, screen.0) || fills(kh, s.1, screen.1))
+        .filter(|&&(kw, kh)| (kw as f64 * s.0).round() as i32 <= screen.0 + 2 && (kh as f64 * s.1).round() as i32 <= screen.1 + 2)
+        .min_by_key(|&&(kw, kh)| kw * kh)?;
+    let w = ((kw as f64 * s.0).round() as i32).min(screen.0);
+    let h = ((kh as f64 * s.1).round() as i32).min(screen.1);
+    let cx = rect.x + rect.w / 2;
+    let cy = rect.y + rect.h / 2;
+    let centered = (cx - screen.0 / 2).abs() <= w / 4 && (cy - screen.1 / 2).abs() <= h / 4;
+    let (x, y) = if centered {
+        ((screen.0 - w) / 2, (screen.1 - h) / 2)
+    } else {
+        (cx - w / 2, cy - h / 2)
+    };
+    let fitted = Rect::new(x, y, w, h);
+    let loose = Rect::new(x - 2, y - 2, w + 4, h + 4);
+    loose.contains(&rect).then_some((fitted, (kw, kh)))
+}
+
 #[inline]
 fn differs(a: [u8; 3], b: [u8; 3]) -> bool {
     a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)
 }
 
-/// Candidate whole-number scale factors (x, y) of the image inside `r`.
-fn scale_candidates(f: &Frame, r: Rect) -> (Vec<usize>, Vec<usize>) {
+/// Positions (relative to `r`) where the color changes, along x and along y.
+fn transitions(f: &Frame, r: Rect) -> (Vec<usize>, Vec<usize>) {
     let (rx, ry, rw, rh) = (r.x as usize, r.y as usize, r.w as usize, r.h as usize);
     let mut xs = Vec::new();
     let row_step = (rh / 48).max(1);
@@ -195,7 +278,7 @@ fn scale_candidates(f: &Frame, r: Rect) -> (Vec<usize>, Vec<usize>) {
             prev = cur;
         }
     }
-    (axis_scales(&xs), axis_scales(&ys))
+    (xs, ys)
 }
 
 /// Detected game image: where it is on screen and its original resolution.
@@ -215,7 +298,8 @@ impl Detection {
 
 pub fn detect(f: &Frame, threshold: u8) -> Option<Detection> {
     let found = content_rect(f, threshold)?;
-    let (xs, ys) = scale_candidates(f, found);
+    let (tx, ty) = transitions(f, found);
+    let (xs, ys) = (axis_scales(&tx), axis_scales(&ty));
     if xs.is_empty() || ys.is_empty() {
         return Some(Detection {
             rect: found,
@@ -225,7 +309,8 @@ pub fn detect(f: &Frame, threshold: u8) -> Option<Detection> {
     let pairs = scale_pairs(&xs, &ys);
     let screen = (f.width as i32, f.height as i32);
     // In order of preference: a scale giving a known console resolution; one whose image grows
-    // to a known resolution (black edges); the largest factor both axes share; each axis's largest.
+    // to a known resolution (black edges); a fractional scale that fits a known resolution to
+    // the screen; the largest factor both axes share; each axis's largest.
     let exact = pairs
         .iter()
         .map(|&k| (k, snap(found, k)))
@@ -236,9 +321,19 @@ pub fn detect(f: &Frame, threshold: u8) -> Option<Detection> {
             grow_to_known(r, k, n, screen)
         })
     };
+    let fractional = || {
+        let s = (fractional_scale(&tx)?, fractional_scale(&ty)?);
+        let native = (
+            (found.w as f64 / s.0).round().max(1.0) as i32,
+            (found.h as f64 / s.1).round().max(1.0) as i32,
+        );
+        fit_to_known(found, s, native, screen)
+    };
     let (mut rect, (nw, nh)) = if let Some((_, s)) = exact {
         s
     } else if let Some(g) = grown() {
+        g
+    } else if let Some(g) = fractional() {
         g
     } else if let Some(&k) = xs.iter().find(|k| **k > 1 && ys.contains(k)) {
         snap(found, (k, k))
@@ -409,6 +504,88 @@ mod tests {
         let d = detect(&f, 16).unwrap();
         assert_eq!(d.native, Some((160, 144)));
         assert_eq!(d.rect, Rect::new(400, 36, 1120, 1008));
+    }
+
+    /// A `nw` x `nh` image scaled by a fractional `s` with nearest-neighbor, centered. Only the
+    /// original pixels inside `lit` (x0, y0, x1, y1) are drawn; the rest stay black.
+    fn fractional(sw: usize, sh: usize, nw: usize, nh: usize, s: f64, lit: (usize, usize, usize, usize)) -> (Vec<u8>, Rect) {
+        let mut buf = vec![0u8; sw * sh * 4];
+        let (w, h) = ((nw as f64 * s).round() as usize, (nh as f64 * s).round() as usize);
+        let (ox, oy) = ((sw - w) / 2, (sh - h) / 2);
+        for y in 0..h {
+            for x in 0..w {
+                let (sx, sy) = (((x as f64 + 0.5) / s) as usize, ((y as f64 + 0.5) / s) as usize);
+                if sx < lit.0 || sy < lit.1 || sx >= lit.2 || sy >= lit.3 {
+                    continue;
+                }
+                let v = ((sx * 7 + sy * 13 + (sx * sy) % 5) % 200 + 40) as u8;
+                let i = ((oy + y) * sw + ox + x) * 4;
+                buf[i] = v;
+                buf[i + 1] = v.wrapping_mul(3);
+                buf[i + 2] = 255 - v;
+            }
+        }
+        (buf, Rect::new(ox as i32, oy as i32, w as i32, h as i32))
+    }
+
+    #[test]
+    fn gbc_fitted_to_screen_height() {
+        let (buf, rect) = fractional(1920, 1080, 160, 144, 7.5, (0, 0, 160, 144));
+        let f = Frame {
+            data: &buf,
+            width: 1920,
+            height: 1080,
+            stride: 1920 * 4,
+        };
+        let d = detect(&f, 16).unwrap();
+        assert_eq!(d.native, Some((160, 144)));
+        assert_eq!(d.rect, rect);
+    }
+
+    #[test]
+    fn dark_scene_at_fractional_scale_finds_whole_screen() {
+        // Only a band of text in the middle is lit, like a title card on black.
+        let (buf, rect) = fractional(1920, 1080, 160, 144, 7.5, (24, 48, 136, 96));
+        let f = Frame {
+            data: &buf,
+            width: 1920,
+            height: 1080,
+            stride: 1920 * 4,
+        };
+        let d = detect(&f, 16).unwrap();
+        assert_eq!(d.native, Some((160, 144)));
+        assert_eq!(d.rect, rect);
+    }
+
+    /// `DETECT_RGBA=frame.rgba cargo test --lib detect_file -- --ignored --nocapture` runs
+    /// detection on a raw 1920x1080 RGBA capture and prints what each step found.
+    #[test]
+    #[ignore]
+    fn detect_file() {
+        let Ok(path) = std::env::var("DETECT_RGBA") else { return };
+        let buf = std::fs::read(path).unwrap();
+        let f = Frame {
+            data: &buf,
+            width: 1920,
+            height: 1080,
+            stride: 1920 * 4,
+        };
+        let found = content_rect(&f, 16).unwrap();
+        let (tx, ty) = transitions(&f, found);
+        eprintln!("found {found:?}, {} x / {} y edges", tx.len(), ty.len());
+        eprintln!("integer x {:?} y {:?}", axis_scales(&tx), axis_scales(&ty));
+        eprintln!("fractional x {:?} y {:?}", fractional_scale(&tx), fractional_scale(&ty));
+        for (axis, t) in [("x", &tx), ("y", &ty)] {
+            let mut e = t.clone();
+            e.sort_unstable();
+            e.dedup();
+            let mut gaps = std::collections::BTreeMap::new();
+            for w in e.windows(2) {
+                *gaps.entry(w[1] - w[0]).or_insert(0) += 1;
+            }
+            eprintln!("{axis} edges {} first {:?} gaps {:?}", e.len(), &e[..20.min(e.len())], gaps);
+        }
+        eprintln!("detect {:?}", detect(&f, 16));
     }
 
     #[test]
