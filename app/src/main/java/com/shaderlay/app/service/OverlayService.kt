@@ -13,12 +13,11 @@ import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Display
 import android.view.Gravity
-import android.graphics.SurfaceTexture
-import android.view.Surface
-import android.view.TextureView
+import android.app.Dialog
+import android.view.ContextThemeWrapper
+import android.view.SurfaceHolder
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.widget.FrameLayout
 import android.widget.Toast
 import com.shaderlay.app.core.Session
 import com.shaderlay.app.engine.EngineThread
@@ -45,8 +44,8 @@ import java.util.Locale
 class OverlayService : AccessibilityService() {
     private val main = Handler(Looper.getMainLooper())
     private var scope: CoroutineScope? = null
-    private var root: FrameLayout? = null
-    private var surfaceView: TextureView? = null
+    /** Read on the engine thread too, to skip a detach once a newer overlay has attached. */
+    @Volatile private var overlay: Dialog? = null
     private var params: WindowManager.LayoutParams? = null
     private var excluded = false
 
@@ -116,7 +115,7 @@ class OverlayService : AccessibilityService() {
         if (instance !== this) return
         instance = null
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
-        hide(animated = false)
+        hide()
         scope?.cancel()
         scope = null
         Session.onOverlayConnected(false)
@@ -151,93 +150,89 @@ class OverlayService : AccessibilityService() {
         }
     }
 
+    /**
+     * The engine draws straight into the overlay window's own surface. No view draws into it, so
+     * a shaded frame reaches the screen without waiting on this app's main thread or an extra
+     * GPU copy. It is still the one trusted accessibility window, so touches pass through; a
+     * SurfaceView would add a child layer that Android treats as untrusted and blocks touches.
+     */
     private fun show() {
-        if (root != null) return
-        val wm = getSystemService(WindowManager::class.java)
-        // A TextureView, not a SurfaceView: a SurfaceView gets an input region of its own that
-        // Android treats as an untrusted window, which blocks touches to the game underneath.
-        // A TextureView draws inside the trusted accessibility window, so touches pass through.
-        val sv = TextureView(this)
-        sv.isOpaque = false
-        var outSurface: Surface? = null
-        fun attach(st: SurfaceTexture, width: Int, height: Int) {
-            val frame = root ?: return
-            excluded = CaptureExclusion.apply(frame, null, true)
-            if (!excluded) {
-                // Without exclusion the shader would shade its own output in a loop.
-                Log.e(TAG, "couldn't exclude overlay from capture; not drawing")
-                Session.onOverlayUnsupported()
-                return
+        if (overlay != null) return
+        val dialog = Dialog(ContextThemeWrapper(this, android.R.style.Theme_Translucent_NoTitleBar))
+        val win = dialog.window ?: return
+        val decor = win.decorView
+        win.takeSurface(object : SurfaceHolder.Callback2 {
+            override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                if (overlay !== dialog) return
+                excluded = CaptureExclusion.apply(decor, null, true)
+                if (!excluded) {
+                    // Without exclusion the shader would shade its own output in a loop.
+                    Log.e(TAG, "couldn't exclude overlay from capture; not drawing")
+                    Session.onOverlayUnsupported()
+                    return
+                }
+                val surface = holder.surface
+                EngineThread.post { NativeEngine.nativeSetOutput(surface, width, height) }
             }
-            st.setDefaultBufferSize(width, height)
-            val surface = outSurface ?: Surface(st).also { outSurface = it }
-            EngineThread.post { NativeEngine.nativeSetOutput(surface, width, height) }
-        }
-        sv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-            override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) = attach(st, width, height)
-            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) = attach(st, width, height)
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
-            override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                // A window fading out must not detach a newer window that has taken over.
-                val current = surfaceView === sv || root == null
-                val surface = outSurface
-                outSurface = null
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                // The surface is gone once this returns, so wait (briefly) for the engine to let
+                // go. A newer overlay may already have attached; only detach our own.
+                val done = java.util.concurrent.CountDownLatch(1)
+                val current = overlay === dialog || overlay == null
                 EngineThread.post {
                     if (current) NativeEngine.nativeSetOutput(null, 0, 0)
-                    // Release only after the engine has let go of it.
-                    main.post {
-                        surface?.release()
-                        st.release()
-                    }
+                    done.countDown()
                 }
-                return false
+                done.await(DETACH_WAIT_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
             }
-        }
-        val frame = FrameLayout(this)
-        frame.addView(sv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
-        sv.alpha = 0f
-        val lp = layoutParams()
+
+            override fun surfaceRedrawNeeded(holder: SurfaceHolder) = Unit
+        })
+        win.setFormat(PixelFormat.TRANSLUCENT)
+        win.setBackgroundDrawable(null)
+        win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        win.attributes = layoutParams().also { params = it }
+        // The system fades the window in and out.
+        win.setWindowAnimations(android.R.style.Animation_Toast)
+        dialog.setCancelable(false)
         // The system can tear the window down on its own (seen when opening Settings);
         // put it back as long as it should be showing.
-        frame.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
+        decor.addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: android.view.View) = Unit
             override fun onViewDetachedFromWindow(v: android.view.View) {
-                if (root !== frame) return
+                if (overlay !== dialog) return
                 Log.w(TAG, "overlay window was removed by the system; restoring")
-                root = null
-                surfaceView = null
-                EngineThread.post { NativeEngine.nativeSetOutput(null, 0, 0) }
+                overlay = null
+                EngineThread.post { if (overlay == null) NativeEngine.nativeSetOutput(null, 0, 0) }
                 main.postDelayed({ if (Session.state.value.shading && instance === this@OverlayService) show() }, 500)
             }
         })
-        if (runCatching { wm.addView(frame, lp) }.onFailure { Log.e(TAG, "couldn't add overlay: $it") }.isFailure) return
-        root = frame
-        surfaceView = sv
-        params = lp
-        sv.animate().alpha(1f).setDuration(FADE_MS).start()
+        overlay = dialog
+        if (runCatching { dialog.show() }.onFailure { Log.e(TAG, "couldn't add overlay: $it") }.isFailure) {
+            overlay = null
+        }
     }
 
-    private fun hide(animated: Boolean = true) {
-        val frame = root ?: return
-        val sv = surfaceView
-        root = null
-        surfaceView = null
-        val remove = {
-            runCatching { getSystemService(WindowManager::class.java).removeView(frame) }
-        }
-        if (animated && sv != null) {
-            sv.animate().alpha(0f).setDuration(FADE_MS).withEndAction { remove() }.start()
-        } else {
-            remove()
+    private fun hide() {
+        val dialog = overlay ?: return
+        overlay = null
+        // Removing a window doesn't report a taken surface as destroyed, so let the engine go
+        // first; the window then fades out on its last frame.
+        EngineThread.post {
+            if (overlay == null) NativeEngine.nativeSetOutput(null, 0, 0)
+            main.post { runCatching { dialog.dismiss() } }
         }
     }
 
     private fun relayout() {
-        val frame = root ?: return
+        val win = overlay?.window ?: return
         val lp = layoutParams()
         if (lp.width == params?.width && lp.height == params?.height) return
         params = lp
-        runCatching { getSystemService(WindowManager::class.java).updateViewLayout(frame, lp) }
+        runCatching { win.attributes = lp }
     }
 
     /** Detach the engine from the overlay before the engine stops. */
@@ -283,7 +278,7 @@ class OverlayService : AccessibilityService() {
 
     /** Take a normal system screenshot with the shader visible in it. */
     private fun systemScreenshot() {
-        val frame = root
+        val frame = overlay?.window?.decorView
         if (frame == null || !NativeEngine.nativeIsRunning()) {
             performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
             return
@@ -299,7 +294,7 @@ class OverlayService : AccessibilityService() {
             } finally {
                 // Always restore, even if cancelled: otherwise the shader would shade itself.
                 withContext(NonCancellable) {
-                    root?.let { CaptureExclusion.apply(it, null, true) }
+                    overlay?.window?.decorView?.let { CaptureExclusion.apply(it, null, true) }
                     delay(100)
                     NativeEngine.nativeSetPaused(false)
                 }
@@ -311,7 +306,8 @@ class OverlayService : AccessibilityService() {
 
     companion object {
         private const val TAG = "OverlayService"
-        private const val FADE_MS = 180L
+        /** How long the main thread waits for the engine to let go of a closing overlay. */
+        private const val DETACH_WAIT_MS = 1000L
         const val ACTION_SNAPSHOT = "com.shaderlay.app.SNAPSHOT"
         const val ACTION_SYSTEM_SCREENSHOT = "com.shaderlay.app.SYSTEM_SCREENSHOT"
 
