@@ -72,7 +72,20 @@ class OverlayService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
-        Session.onForegroundApp(pkg, event.className?.toString())
+        val cls = event.className?.toString() ?: return
+        // Only activities change the foreground app; popups, toasts and our own overlay
+        // window also send this event.
+        if (!isActivity(pkg, cls)) return
+        Session.onForegroundApp(pkg, cls)
+    }
+
+    private val activityCache = HashMap<String, Boolean>()
+
+    private fun isActivity(pkg: String, cls: String): Boolean = activityCache.getOrPut("$pkg/$cls") {
+        runCatching { packageManager.getActivityInfo(android.content.ComponentName(pkg, cls), 0) }
+            .map { true }
+            // A package we can't see into: views and widgets are framework classes, activities aren't.
+            .getOrElse { !cls.startsWith("android.") }
     }
 
     override fun onInterrupt() = Unit
