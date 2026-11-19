@@ -176,6 +176,8 @@ struct Engine {
     paused: bool,
     fps_window: (Instant, u32, f32),
     stats_logged: u32,
+    skip_frames: u32,
+    detect_holdoff: Option<Instant>,
     has_frame: bool,
 }
 
@@ -212,6 +214,8 @@ impl Engine {
             paused: false,
             fps_window: (Instant::now(), 0, 0.0),
             stats_logged: 0,
+            skip_frames: 0,
+            detect_holdoff: None,
             has_frame: false,
         })
     }
@@ -296,6 +300,13 @@ impl Engine {
                 self.frames_since_probe = u32::MAX / 2;
             }
             Cmd::Paused(p) => {
+                // Frames captured while the overlay was visible to capture are stale; drop a few.
+                // The system's screenshot preview shows the shaded image for a few seconds;
+                // keep the current game area rather than detecting that.
+                if self.paused && !p {
+                    self.skip_frames = 3;
+                    self.detect_holdoff = Some(Instant::now() + Duration::from_secs(4));
+                }
                 self.paused = p;
                 self.status.lock().unwrap().paused = p;
             }
@@ -442,8 +453,9 @@ impl Engine {
             Ok(_) => return Ok(()),
             Err(e) => return Err(anyhow!("acquire: {e:?}")),
         };
-        if self.paused {
+        if self.paused || self.skip_frames > 0 {
             // Keep the producer flowing but leave the screen frozen.
+            self.skip_frames = self.skip_frames.saturating_sub(if self.paused { 0 } else { 1 });
             return Ok(());
         }
         let hb = image.hardware_buffer().context("AImage_getHardwareBuffer")?;
@@ -474,7 +486,8 @@ impl Engine {
             }
             _ => {
                 self.frames_since_probe = self.frames_since_probe.saturating_add(1);
-                if self.frames_since_probe >= 30 {
+                let held = self.detect_holdoff.is_some_and(|t| Instant::now() < t);
+                if self.frames_since_probe >= 30 && !held {
                     self.frames_since_probe = 0;
                     let d = self.probe()?;
                     if self.stabilizer.push(d) {

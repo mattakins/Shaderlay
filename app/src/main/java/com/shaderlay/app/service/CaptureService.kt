@@ -139,8 +139,12 @@ class CaptureService : Service() {
             this, 1, Intent(this, CaptureService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val shot = PendingIntent.getService(
+        val save = PendingIntent.getService(
             this, 2, Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_SNAPSHOT),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        val shot = PendingIntent.getService(
+            this, 3, Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_SYSTEM_SCREENSHOT),
             PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, CHANNEL)
@@ -150,6 +154,7 @@ class CaptureService : Service() {
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Screenshot", shot).build())
+            .addAction(Notification.Action.Builder(null, "Save image", save).build())
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
             .build()
     }

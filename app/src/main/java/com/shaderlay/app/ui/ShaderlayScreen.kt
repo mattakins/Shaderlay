@@ -26,12 +26,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -104,30 +107,30 @@ fun ShaderlayScreen(
     }
 
     Box(Modifier.fillMaxSize().background(Ink.ground)) {
-        Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
-            TopBar(state, ready = a11y || state.overlayConnected)
-            BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = 16.dp)) {
-                val wide = maxWidth > 640.dp
-                val left: @Composable (Modifier) -> Unit = { m ->
-                    Column(m.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        SetupCard(!a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
-                        NowShading(state, presets)
-                        AppProfileCard(state)
-                        PlacementCard(state.profile.config)
-                        ScreenshotCard(state)
-                    }
+        BoxWithConstraints(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
+            // Two panes on wide screens (RP5, Odin); one pane with tabs on small or 4:3 ones
+            // (Pocket Classic, Pocket Vert), where two panes would each be too narrow to use.
+            val wide = maxWidth >= 720.dp && maxHeight >= 340.dp
+            val compactBar = maxWidth < 480.dp
+            val overview: @Composable (Modifier) -> Unit = { m ->
+                Column(m.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    SetupCard(!a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
+                    NowShading(state, presets, compact = !wide)
+                    AppProfileCard(state)
+                    PlacementCard(state.profile.config)
+                    ScreenshotCard(state)
+                    Spacer(Modifier.height(2.dp))
                 }
-                val right: @Composable (Modifier) -> Unit = { m -> BrowserPane(m, state, library, onImportFolder, messages) }
+            }
+            Column {
+                TopBar(state, ready = a11y || state.overlayConnected, compact = compactBar)
                 if (wide) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        left(Modifier.weight(0.45f).fillMaxHeight())
-                        right(Modifier.weight(0.55f).fillMaxHeight())
+                    Row(Modifier.fillMaxSize().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        overview(Modifier.weight(0.45f).fillMaxHeight())
+                        BrowserPane(Modifier.weight(0.55f).fillMaxHeight(), state, library, onImportFolder, messages, null)
                     }
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        left(Modifier.weight(0.5f))
-                        right(Modifier.weight(0.5f))
-                    }
+                    BrowserPane(Modifier.fillMaxSize().padding(bottom = 12.dp), state, library, onImportFolder, messages, overview)
                 }
             }
         }
@@ -149,17 +152,19 @@ fun ShaderlayScreen(
 // ---- Shell ----
 
 @Composable
-private fun TopBar(state: SessionState, ready: Boolean) {
+private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean) {
     val context = LocalContext.current
-    Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(if (compact) 52.dp else 56.dp), verticalAlignment = Alignment.CenterVertically) {
         Mark()
-        Spacer(Modifier.width(10.dp))
-        Text("Shaderlay", style = Type.section.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(600)))
-        Spacer(Modifier.width(18.dp))
-        ProfileSwitcher(state)
+        if (!compact) {
+            Spacer(Modifier.width(10.dp))
+            Text("Shaderlay", style = Type.section.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(600)))
+        }
+        Spacer(Modifier.width(if (compact) 4.dp else 18.dp))
+        Box(Modifier.widthIn(max = if (compact) 150.dp else 260.dp)) { ProfileSwitcher(state) }
         Spacer(Modifier.weight(1f))
         LiveStatus(state)
-        Spacer(Modifier.width(14.dp))
+        Spacer(Modifier.width(if (compact) 10.dp else 14.dp))
         PrimaryPill(
             text = when {
                 state.starting -> "Starting…"
@@ -325,7 +330,7 @@ private fun prettyCategory(p: Preset): String {
 
 /** The screen's question: what is shading my game, and where is the game? */
 @Composable
-private fun NowShading(state: SessionState, presets: List<Preset>) {
+private fun NowShading(state: SessionState, presets: List<Preset>, compact: Boolean) {
     val preset = presets.firstOrNull { it.path == state.profile.preset }
     val name = preset?.name ?: state.profile.preset?.let { File(it).nameWithoutExtension } ?: "No shader"
     Panel {
@@ -345,8 +350,16 @@ private fun NowShading(state: SessionState, presets: List<Preset>) {
                 Text("Compiling…", style = Type.small)
             }
         }
-        GameAreaDiagram(state.status, state.running, state.profile.config)
-        AreaFacts(state)
+        if (compact) {
+            // Side by side, so the diagram doesn't push everything else off a small screen.
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(0.5f)) { GameAreaDiagram(state.status, state.running, state.profile.config, 140) }
+                Box(Modifier.weight(0.5f)) { AreaFacts(state) }
+            }
+        } else {
+            GameAreaDiagram(state.status, state.running, state.profile.config, 220)
+            AreaFacts(state)
+        }
         val err = state.startError ?: state.presetError ?: state.status?.error
         AnimatedVisibility(err != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Text(
@@ -360,7 +373,7 @@ private fun NowShading(state: SessionState, presets: List<Preset>) {
 
 /** A miniature of the screen: the game it found in phosphor, the shaded image in white when it differs. */
 @Composable
-private fun GameAreaDiagram(status: EngineStatus?, running: Boolean, config: AreaConfig) {
+private fun GameAreaDiagram(status: EngineStatus?, running: Boolean, config: AreaConfig, maxHeightDp: Int) {
     val cw = status?.captureW?.takeIf { it > 0 } ?: 1920
     val ch = status?.captureH?.takeIf { it > 0 } ?: 1080
     val c = status?.content
@@ -378,7 +391,8 @@ private fun GameAreaDiagram(status: EngineStatus?, running: Boolean, config: Are
     val alpha by animateFloatAsState(if (running && c != null) 1f else 0.35f, tween(320), label = "a")
     val showOutput = running && o != null && c != null && (o[0] != c[0] || o[1] != c[1] || o[2] != c[2] || o[3] != c[3])
 
-    Canvas(Modifier.fillMaxWidth().aspectRatio(cw.toFloat() / ch).clip(Shapes.inner).background(Ink.ground)) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    Canvas(Modifier.heightIn(max = maxHeightDp.dp).aspectRatio(cw.toFloat() / ch).clip(Shapes.inner).background(Ink.ground)) {
         val w = size.width
         val h = size.height
         // Scanlines inside the game area, so it reads as the shaded image.
@@ -397,6 +411,7 @@ private fun GameAreaDiagram(status: EngineStatus?, running: Boolean, config: Are
         if (showOutput) {
             drawRect(Ink.text, Offset(ox * w, oy * h), Size(ow * w, oh * h), style = Stroke(1.dp.toPx()))
         }
+    }
     }
 }
 
@@ -550,32 +565,53 @@ private fun BrowserPane(
     library: ShaderLibrary,
     onImportFolder: () -> Unit,
     messages: MutableStateFlow<String?>,
+    /** On small screens the overview becomes the first tab. */
+    overview: (@Composable (Modifier) -> Unit)?,
 ) {
     var tab by remember { mutableIntStateOf(0) }
-    Column(modifier.clip(Shapes.card).background(Ink.surface)) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-            listOf("Shaders", "Parameters", "Library").forEachIndexed { i, t ->
+    val tabs = buildList {
+        if (overview != null) add("Game")
+        add("Shaders"); add("Parameters"); add("Library")
+    }
+    val compact = overview != null
+    // The overview's cards sit on the page ground; the lists sit on one panel.
+    val onPanel = !(compact && tab == 0)
+    val panelBg by animateColorAsState(
+        if (!compact) Color.Transparent else if (onPanel) Ink.surface else Ink.ground,
+        label = "panel",
+    )
+    Column(if (compact) modifier else modifier.clip(Shapes.card).background(Ink.surface)) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = if (compact) 0.dp else 10.dp, vertical = 6.dp),
+        ) {
+            tabs.forEachIndexed { i, t ->
                 val on = tab == i
                 val fg by animateColorAsState(if (on) Ink.text else Ink.nav, label = "tab")
                 val bar by animateColorAsState(if (on) Ink.text else Color.Transparent, label = "bar")
+                val count = state.params.count { it.maximum > it.minimum }
                 Column(
-                    Modifier.focusRing(Shapes.inner).clip(Shapes.inner).clickable { tab = i }.padding(horizontal = 10.dp, vertical = 10.dp),
+                    Modifier.focusRing(Shapes.inner).clip(Shapes.inner).clickable { tab = i }
+                        .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = 10.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
-                        if (i == 1 && state.params.isNotEmpty()) "$t  ${state.params.count { it.maximum > it.minimum }}" else t,
+                        if (t == "Parameters" && count > 0 && !compact) "$t  $count" else t,
                         style = Type.bodyMedium.copy(color = fg),
+                        maxLines = 1,
                     )
                     Spacer(Modifier.height(6.dp))
                     Box(Modifier.height(2.dp).width(28.dp).background(bar))
                 }
             }
         }
-        Crossfade(tab, label = "pane") { t ->
-            when (t) {
-                0 -> PresetList(state, library)
-                1 -> ParamList(state)
-                else -> LibraryPane(library, onImportFolder, messages)
+        Box(Modifier.weight(1f).fillMaxWidth().clip(Shapes.card).background(panelBg)) {
+            Crossfade(tabs[tab.coerceIn(tabs.indices)], label = "pane") { t ->
+                when (t) {
+                    "Game" -> overview?.invoke(Modifier.fillMaxSize())
+                    "Shaders" -> PresetList(state, library)
+                    "Parameters" -> ParamList(state)
+                    else -> LibraryPane(library, onImportFolder, messages)
+                }
             }
         }
     }
@@ -589,7 +625,7 @@ private fun PresetList(state: SessionState, library: ShaderLibrary) {
         val q = query.trim().lowercase()
         if (q.isEmpty()) presets else presets.filter { q in it.name.lowercase() || q in it.category.lowercase() }
     }
-    Column(Modifier.padding(horizontal = 12.dp)) {
+    Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 12.dp)) {
         SearchField(query, "Search ${presets.size} shaders") { query = it }
         Spacer(Modifier.height(6.dp))
         LazyColumn(Modifier.fillMaxSize()) {
@@ -662,7 +698,7 @@ private fun ParamList(state: SessionState) {
             state.params.isEmpty() -> Hint("This shader has no settings.")
             else -> {
                 val changed = state.params.count { it.value != it.initial }
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 14.dp)) {
                     Text(
                         if (changed == 0) "All at the shader's defaults" else "$changed changed from the defaults",
                         style = Type.small,
@@ -774,7 +810,7 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
     val counts = presets.groupingBy { it.source }.eachCount()
 
     Column(
-        Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         LibraryRow("Included", "${counts[Source.Bundled] ?: 0} presets picked for handhelds")

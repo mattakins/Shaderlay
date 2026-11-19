@@ -154,9 +154,11 @@ impl Stabilizer {
         }
         // A smaller area inside the current one is usually a dark scene; wait longer.
         let needed = match self.current {
-            None => 1,
+            // Two matching looks, so a frame caught mid-transition isn't taken as the game.
+            None => 2,
             Some(c) if c.rect.contains(&d.rect) => 6,
-            Some(_) => 2,
+            // Toasts and volume popups over the game last a second or two; outlast them.
+            Some(_) => 3,
         };
         if self.seen >= needed {
             self.current = Some(d);
@@ -221,6 +223,7 @@ mod tests {
         let big = Detection { rect: Rect::new(0, 0, 100, 100), native: (10, 10) };
         let small = Detection { rect: Rect::new(10, 10, 50, 50), native: (5, 5) };
         let mut s = Stabilizer::default();
+        assert!(!s.push(Some(big)));
         assert!(s.push(Some(big)));
         for _ in 0..5 {
             assert!(!s.push(Some(small)));
