@@ -1,200 +1,243 @@
 package com.shaderlay.app.service
 
-import android.app.Notification
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.PendingIntent
-import android.app.Service
-import android.content.Context
+import android.accessibilityservice.AccessibilityService
+import android.content.ContentValues
 import android.content.Intent
 import android.graphics.PixelFormat
-import android.os.Build
-import android.os.IBinder
+import android.hardware.display.DisplayManager
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import android.util.DisplayMetrics
 import android.util.Log
+import android.view.Display
 import android.view.Gravity
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.WindowManager
-import androidx.core.app.NotificationCompat
-import com.shaderlay.app.R
-import com.shaderlay.app.renderer.GLOverlaySurfaceView
-import com.shaderlay.app.ui.MainActivity
+import android.view.accessibility.AccessibilityEvent
+import android.widget.FrameLayout
+import android.widget.Toast
+import com.shaderlay.app.core.Session
+import com.shaderlay.app.engine.NativeEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-class OverlayService : Service() {
+/**
+ * Hosts the overlay window. An accessibility overlay draws at full opacity and still lets
+ * touches through, which a regular app overlay can't do on Android 12+.
+ */
+class OverlayService : AccessibilityService() {
+    private val main = Handler(Looper.getMainLooper())
+    private var scope: CoroutineScope? = null
+    private var root: FrameLayout? = null
+    private var surfaceView: SurfaceView? = null
+    private var params: WindowManager.LayoutParams? = null
+    private var excluded = false
 
-    companion object {
-        private const val TAG = "OverlayService"
-        private const val NOTIFICATION_ID = 1001
-        private const val CHANNEL_ID = "overlay_service_channel"
-
-        const val ACTION_START_OVERLAY = "com.shaderlay.app.START_OVERLAY"
-        const val ACTION_STOP_OVERLAY = "com.shaderlay.app.STOP_OVERLAY"
-        const val ACTION_TOGGLE_OVERLAY = "com.shaderlay.app.TOGGLE_OVERLAY"
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) relayout()
+        }
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
     }
 
-    private var windowManager: WindowManager? = null
-    private var overlayView: GLOverlaySurfaceView? = null
-    private var isOverlayActive = false
-
-    override fun onCreate() {
-        super.onCreate()
-        Log.d(TAG, "OverlayService created")
-
-        windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        createNotificationChannel()
+    override fun onServiceConnected() {
+        instance = this
+        val s = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        scope = s
+        Session.onOverlayConnected(true)
+        s.launch {
+            Session.state.map { it.shading }.distinctUntilChanged().collect { shading ->
+                if (shading) show() else hide()
+            }
+        }
+        getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
+        rootInActiveWindow?.packageName?.let { Session.onForegroundApp(it.toString()) }
     }
+
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
+        val pkg = event.packageName?.toString() ?: return
+        Session.onForegroundApp(pkg, event.className?.toString())
+    }
+
+    override fun onInterrupt() = Unit
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        Log.d(TAG, "onStartCommand: ${intent?.action}")
-
         when (intent?.action) {
-            ACTION_START_OVERLAY -> startOverlay()
-            ACTION_STOP_OVERLAY -> stopOverlay()
-            ACTION_TOGGLE_OVERLAY -> toggleOverlay()
-            else -> startOverlay()
+            ACTION_SNAPSHOT -> saveSnapshot()
+            ACTION_SYSTEM_SCREENSHOT -> systemScreenshot()
         }
-
-        return START_STICKY
-    }
-
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    private fun startOverlay() {
-        if (isOverlayActive) {
-            Log.d(TAG, "Overlay already active")
-            return
-        }
-
-        try {
-            // Create GLSurfaceView with proper transparency configuration for shader rendering
-            overlayView = GLOverlaySurfaceView(this)
-
-            // Configure window layout parameters
-            val layoutParams = WindowManager.LayoutParams().apply {
-                type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WindowManager.LayoutParams.TYPE_PHONE
-                }
-
-                format = PixelFormat.TRANSLUCENT
-
-                flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                       WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                       WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                       WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                       WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-
-                width = WindowManager.LayoutParams.MATCH_PARENT
-                height = WindowManager.LayoutParams.MATCH_PARENT
-                gravity = Gravity.TOP or Gravity.START
-                x = 0
-                y = 0
-            }
-
-            // Add overlay to window manager
-            windowManager?.addView(overlayView, layoutParams)
-            isOverlayActive = true
-
-            // Start foreground service
-            startForeground(NOTIFICATION_ID, createNotification())
-
-            Log.d(TAG, "Overlay started successfully")
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start overlay", e)
-            stopSelf()
-        }
-    }
-
-    private fun stopOverlay() {
-        if (!isOverlayActive) {
-            Log.d(TAG, "Overlay not active")
-            return
-        }
-
-        try {
-            overlayView?.let { view ->
-                // Cleanup GLSurfaceView
-                view.onDestroy()
-                windowManager?.removeView(view)
-            }
-            overlayView = null
-            isOverlayActive = false
-
-            Log.d(TAG, "Overlay stopped successfully")
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to stop overlay", e)
-        }
-
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
-    }
-
-    private fun toggleOverlay() {
-        if (isOverlayActive) {
-            stopOverlay()
-        } else {
-            startOverlay()
-        }
-    }
-
-    private fun createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(
-                CHANNEL_ID,
-                getString(R.string.overlay_service_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.overlay_service_description)
-                enableLights(false)
-                enableVibration(false)
-                setShowBadge(false)
-            }
-
-            val notificationManager = getSystemService(NotificationManager::class.java)
-            notificationManager.createNotificationChannel(channel)
-        }
-    }
-
-    private fun createNotification(): Notification {
-        val mainIntent = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-        }
-
-        val mainPendingIntent = PendingIntent.getActivity(
-            this, 0, mainIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val toggleIntent = Intent(this, OverlayService::class.java).apply {
-            action = ACTION_TOGGLE_OVERLAY
-        }
-
-        val togglePendingIntent = PendingIntent.getService(
-            this, 1, toggleIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle(getString(R.string.overlay_notification_title))
-            .setContentText(getString(R.string.overlay_notification_text))
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentIntent(mainPendingIntent)
-            .addAction(
-                R.drawable.ic_toggle,
-                if (isOverlayActive) "Stop" else "Start",
-                togglePendingIntent
-            )
-            .setOngoing(true)
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        Log.d(TAG, "OverlayService destroyed")
-        stopOverlay()
+        instance = null
+        getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
+        hide(animated = false)
+        scope?.cancel()
+        Session.onOverlayConnected(false)
         super.onDestroy()
+    }
+
+    private fun realSize(): Pair<Int, Int> {
+        val d = getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val m = DisplayMetrics()
+        @Suppress("DEPRECATION")
+        d.getRealMetrics(m)
+        return m.widthPixels to m.heightPixels
+    }
+
+    private fun layoutParams(): WindowManager.LayoutParams {
+        val (w, h) = realSize()
+        return WindowManager.LayoutParams(
+            w, h,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 0
+            y = 0
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            fitInsetsTypes = 0
+            title = "Shaderlay"
+        }
+    }
+
+    private fun show() {
+        if (root != null) return
+        val wm = getSystemService(WindowManager::class.java)
+        val sv = SurfaceView(this)
+        sv.setZOrderOnTop(true)
+        sv.holder.setFormat(PixelFormat.TRANSLUCENT)
+        sv.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) = Unit
+
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                excluded = CaptureExclusion.apply(root ?: return, sv, true)
+                if (!excluded) Log.w(TAG, "couldn't exclude overlay from capture")
+                NativeEngine.nativeSetOutput(holder.surface, width, height)
+            }
+
+            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                NativeEngine.nativeSetOutput(null, 0, 0)
+            }
+        })
+        val frame = FrameLayout(this)
+        frame.addView(sv, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        sv.alpha = 0f
+        val lp = layoutParams()
+        wm.addView(frame, lp)
+        root = frame
+        surfaceView = sv
+        params = lp
+        sv.animate().alpha(1f).setDuration(FADE_MS).start()
+    }
+
+    private fun hide(animated: Boolean = true) {
+        val frame = root ?: return
+        val sv = surfaceView
+        root = null
+        surfaceView = null
+        val remove = {
+            runCatching { getSystemService(WindowManager::class.java).removeView(frame) }
+        }
+        if (animated && sv != null) {
+            sv.animate().alpha(0f).setDuration(FADE_MS).withEndAction { remove() }.start()
+        } else {
+            remove()
+        }
+    }
+
+    private fun relayout() {
+        val frame = root ?: return
+        val lp = layoutParams()
+        if (lp.width == params?.width && lp.height == params?.height) return
+        params = lp
+        runCatching { getSystemService(WindowManager::class.java).updateViewLayout(frame, lp) }
+    }
+
+    /** Detach the engine from the overlay before the engine stops. */
+    fun detachOutput() {
+        NativeEngine.nativeSetOutput(null, 0, 0)
+    }
+
+    // ---- Screenshots ----
+
+    /** Save the shaded image straight from the renderer. */
+    private fun saveSnapshot() {
+        if (!NativeEngine.nativeIsRunning()) {
+            toast("Start Shaderlay first")
+            return
+        }
+        scope?.launch {
+            val name = "Shaderlay_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".png"
+            val err = withContext(Dispatchers.IO) {
+                val tmp = File(cacheDir, "snapshot.png")
+                NativeEngine.nativeSnapshot(tmp.absolutePath)?.let { return@withContext it }
+                val values = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Shaderlay")
+                }
+                val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: return@withContext "couldn't create the image file"
+                contentResolver.openOutputStream(uri)?.use { out -> tmp.inputStream().use { it.copyTo(out) } }
+                tmp.delete()
+                null
+            }
+            toast(err?.let { "Screenshot failed: $it" } ?: "Saved to Pictures/Shaderlay")
+        }
+    }
+
+    /** Take a normal system screenshot with the shader visible in it. */
+    private fun systemScreenshot() {
+        val frame = root
+        if (frame == null || !NativeEngine.nativeIsRunning()) {
+            performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            return
+        }
+        scope?.launch {
+            // Freeze the shaded frame, let capture see the overlay, screenshot, then restore.
+            NativeEngine.nativeSetPaused(true)
+            CaptureExclusion.apply(frame, surfaceView, false)
+            delay(120)
+            performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
+            delay(1500)
+            root?.let { CaptureExclusion.apply(it, surfaceView, true) }
+            delay(100)
+            NativeEngine.nativeSetPaused(false)
+        }
+    }
+
+    private fun toast(msg: String) = main.post { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+
+    companion object {
+        private const val TAG = "OverlayService"
+        private const val FADE_MS = 180L
+        const val ACTION_SNAPSHOT = "com.shaderlay.app.SNAPSHOT"
+        const val ACTION_SYSTEM_SCREENSHOT = "com.shaderlay.app.SYSTEM_SCREENSHOT"
+
+        @Volatile var instance: OverlayService? = null
+            private set
     }
 }

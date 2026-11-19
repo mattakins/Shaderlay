@@ -1,0 +1,66 @@
+# Presets bundled with the app, relative to libretro/slang-shaders.
+# Regenerate app/src/main/assets/shaders with tools/bundle_shaders.py.
+
+# CRT
+crt/zfast-crt.slangp
+crt/zfast-crt-geo.slangp
+crt/crt-geom.slangp
+crt/crt-geom-mini.slangp
+crt/crt-easymode.slangp
+crt/crt-lottes.slangp
+crt/crt-lottes-fast.slangp
+crt/crt-pi.slangp
+crt/crt-hyllian.slangp
+crt/crt-aperture.slangp
+crt/crt-consumer.slangp
+crt/crt-guest-advanced-fastest.slangp
+crt/crt-guest-advanced-fast.slangp
+crt/crt-guest-advanced.slangp
+crt/crt-guest-advanced-ntsc.slangp
+crt/crt-royale-fast.slangp
+crt/fake-crt-geom.slangp
+crt/newpixie-mini.slangp
+
+# Handheld LCD
+handheld/lcd-grid-v2.slangp
+handheld/lcd1x.slangp
+handheld/lcd3x.slangp
+handheld/zfast-lcd.slangp
+handheld/dot.slangp
+handheld/retro-v2.slangp
+handheld/sameboy-lcd.slangp
+handheld/gameboy.slangp
+handheld/gameboy-pocket.slangp
+handheld/gameboy-light.slangp
+handheld/gameboy-color-dot-matrix.slangp
+handheld/gameboy-advance-dot-matrix.slangp
+handheld/authentic_gbc_fast.slangp
+handheld/agb001.slangp
+handheld/ags001.slangp
+handheld/nds-lcd-grid-v2.slangp
+handheld/3ds-lcd-grid-v2.slangp
+handheld/lcd1x_psp.slangp
+handheld/color-mod/gbc-color.slangp
+handheld/color-mod/gba-color.slangp
+handheld/color-mod/nds-color.slangp
+
+# Scanlines and NTSC
+scanlines/scanline.slangp
+scanlines/scanline-fract.slangp
+ntsc/ntsc-adaptive.slangp
+ntsc/ntsc-simple.slangp
+
+# Sharp scaling and smoothing
+pixel-art-scaling/sharp-bilinear.slangp
+pixel-art-scaling/sharp-bilinear-simple.slangp
+pixel-art-scaling/sharp-shimmerless.slangp
+pixel-art-scaling/pixel_aa.slangp
+interpolation/catmull-rom.slangp
+interpolation/lanczos2.slangp
+edge-smoothing/scalefx/scalefx.slangp
+edge-smoothing/xbr/super-xbr.slangp
+edge-smoothing/xbrz/4xbrz-linear.slangp
+
+# Reference
+nearest.slangp
+bilinear.slangp

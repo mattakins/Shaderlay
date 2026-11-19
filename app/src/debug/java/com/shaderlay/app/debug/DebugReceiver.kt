@@ -1,0 +1,30 @@
+package com.shaderlay.app.debug
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import com.shaderlay.app.core.AreaConfig
+import com.shaderlay.app.core.Session
+import com.shaderlay.app.service.OverlayService
+import org.json.JSONObject
+
+/**
+ * Debug-only hooks for driving the app over adb, e.g.
+ * `adb shell am broadcast -p com.shaderlay.app.debug -a shaderlay.debug.SNAPSHOT`.
+ */
+class DebugReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        when (intent.action) {
+            "shaderlay.debug.SNAPSHOT" -> forward(context, OverlayService.ACTION_SNAPSHOT)
+            "shaderlay.debug.SYSTEM_SCREENSHOT" -> forward(context, OverlayService.ACTION_SYSTEM_SCREENSHOT)
+            "shaderlay.debug.PRESET" -> Session.selectPreset(intent.getStringExtra("path"))
+            "shaderlay.debug.CONFIG" -> intent.getStringExtra("json")?.let {
+                Session.setConfig(AreaConfig.fromJson(JSONObject(it)))
+            }
+        }
+    }
+
+    private fun forward(context: Context, action: String) {
+        context.startService(Intent(context, OverlayService::class.java).setAction(action))
+    }
+}

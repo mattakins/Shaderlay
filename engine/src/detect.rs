@@ -1,0 +1,231 @@
+//! Finds the game's image inside a full-screen capture and its original resolution.
+//!
+//! Works on a top-down RGBA8 buffer. Emulators that scale with nearest-neighbor at a
+//! whole-number factor `k` only change color on pixel columns/rows that are multiples of
+//! `k` from the image edge, which is how the original resolution is recovered.
+
+use crate::layout::Rect;
+
+pub struct Frame<'a> {
+    pub data: &'a [u8],
+    pub width: usize,
+    pub height: usize,
+    /// Bytes per row.
+    pub stride: usize,
+}
+
+impl Frame<'_> {
+    #[inline]
+    fn px(&self, x: usize, y: usize) -> [u8; 3] {
+        let i = y * self.stride + x * 4;
+        [self.data[i], self.data[i + 1], self.data[i + 2]]
+    }
+
+    #[inline]
+    fn lit(&self, x: usize, y: usize, threshold: u8) -> bool {
+        let [r, g, b] = self.px(x, y);
+        r.max(g).max(b) > threshold
+    }
+}
+
+/// Bounding box of everything brighter than `threshold`. `None` if the frame is all dark.
+pub fn content_rect(f: &Frame, threshold: u8) -> Option<Rect> {
+    let row_lit = |y: usize| (0..f.width).step_by(2).any(|x| f.lit(x, y, threshold));
+    let top = (0..f.height).find(|&y| row_lit(y))?;
+    let bottom = (top..f.height).rev().find(|&y| row_lit(y))?;
+    let col_lit = |x: usize| (top..=bottom).step_by(2).any(|y| f.lit(x, y, threshold));
+    let left = (0..f.width).find(|&x| col_lit(x))?;
+    let right = (left..f.width).rev().find(|&x| col_lit(x))?;
+    Some(Rect::new(
+        left as i32,
+        top as i32,
+        (right - left + 1) as i32,
+        (bottom - top + 1) as i32,
+    ))
+}
+
+const MAX_SCALE: usize = 16;
+const MIN_TRANSITIONS: usize = 64;
+const MIN_ALIGNED: f64 = 0.97;
+
+/// Whole-number scale factor along one axis, found from where colors change.
+fn axis_scale(transitions: &[usize]) -> usize {
+    if transitions.len() < MIN_TRANSITIONS {
+        return 1;
+    }
+    for k in (2..=MAX_SCALE).rev() {
+        let aligned = transitions.iter().filter(|&&p| p % k == 0).count();
+        if aligned as f64 / transitions.len() as f64 >= MIN_ALIGNED {
+            return k;
+        }
+    }
+    1
+}
+
+#[inline]
+fn differs(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b.iter()).any(|(x, y)| x.abs_diff(*y) > 6)
+}
+
+/// Whole-number scale factors (x, y) of the image inside `r`.
+pub fn scale_factors(f: &Frame, r: Rect) -> (usize, usize) {
+    let (rx, ry, rw, rh) = (r.x as usize, r.y as usize, r.w as usize, r.h as usize);
+    let mut xs = Vec::new();
+    let row_step = (rh / 48).max(1);
+    for y in (ry..ry + rh).step_by(row_step) {
+        let mut prev = f.px(rx, y);
+        for x in rx + 1..rx + rw {
+            let cur = f.px(x, y);
+            if differs(prev, cur) {
+                xs.push(x - rx);
+            }
+            prev = cur;
+        }
+    }
+    let mut ys = Vec::new();
+    let col_step = (rw / 48).max(1);
+    for x in (rx..rx + rw).step_by(col_step) {
+        let mut prev = f.px(x, ry);
+        for y in ry + 1..ry + rh {
+            let cur = f.px(x, y);
+            if differs(prev, cur) {
+                ys.push(y - ry);
+            }
+            prev = cur;
+        }
+    }
+    (axis_scale(&xs), axis_scale(&ys))
+}
+
+/// Detected game image: where it is on screen and its original resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Detection {
+    pub rect: Rect,
+    pub native: (i32, i32),
+}
+
+pub fn detect(f: &Frame, threshold: u8) -> Option<Detection> {
+    let mut rect = content_rect(f, threshold)?;
+    let (kx, ky) = scale_factors(f, rect);
+    // Snap the rect to whole native pixels; dark edge pixels can shave a few columns off.
+    let nw = ((rect.w as f64) / kx as f64).round().max(1.0) as i32;
+    let nh = ((rect.h as f64) / ky as f64).round().max(1.0) as i32;
+    let (sw, sh) = (nw * kx as i32, nh * ky as i32);
+    rect.x -= (sw - rect.w) / 2;
+    rect.y -= (sh - rect.h) / 2;
+    rect.w = sw;
+    rect.h = sh;
+    Some(Detection {
+        rect: rect.clamp_to(f.width as i32, f.height as i32),
+        native: (nw, nh),
+    })
+}
+
+/// Smooths detections over time so a dark scene doesn't shrink the game area.
+#[derive(Default)]
+pub struct Stabilizer {
+    current: Option<Detection>,
+    candidate: Option<Detection>,
+    seen: u32,
+}
+
+impl Stabilizer {
+    pub fn current(&self) -> Option<Detection> {
+        self.current
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Feed one detection; returns true when the accepted result changed.
+    pub fn push(&mut self, d: Option<Detection>) -> bool {
+        let Some(d) = d else { return false };
+        if self.current == Some(d) {
+            self.candidate = None;
+            self.seen = 0;
+            return false;
+        }
+        if self.candidate == Some(d) {
+            self.seen += 1;
+        } else {
+            self.candidate = Some(d);
+            self.seen = 1;
+        }
+        // A smaller area inside the current one is usually a dark scene; wait longer.
+        let needed = match self.current {
+            None => 1,
+            Some(c) if c.rect.contains(&d.rect) => 6,
+            Some(_) => 2,
+        };
+        if self.seen >= needed {
+            self.current = Some(d);
+            self.candidate = None;
+            self.seen = 0;
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Draws a pseudo-random `nw` x `nh` image scaled by `k`, centered on a black screen.
+    fn synth(sw: usize, sh: usize, nw: usize, nh: usize, kx: usize, ky: usize) -> (Vec<u8>, Rect) {
+        let mut buf = vec![0u8; sw * sh * 4];
+        let (w, h) = (nw * kx, nh * ky);
+        let (ox, oy) = ((sw - w) / 2, (sh - h) / 2);
+        for y in 0..h {
+            for x in 0..w {
+                let (sx, sy) = (x / kx, y / ky);
+                let v = ((sx * 7 + sy * 13 + (sx * sy) % 5) % 200 + 40) as u8;
+                let i = ((oy + y) * sw + ox + x) * 4;
+                buf[i] = v;
+                buf[i + 1] = v.wrapping_mul(3);
+                buf[i + 2] = 255 - v;
+                buf[i + 3] = 255;
+            }
+        }
+        (buf, Rect::new(ox as i32, oy as i32, w as i32, h as i32))
+    }
+
+    #[test]
+    fn gbc_integer_scaled() {
+        let (buf, rect) = synth(1920, 1080, 160, 144, 7, 7);
+        let f = Frame { data: &buf, width: 1920, height: 1080, stride: 1920 * 4 };
+        let d = detect(&f, 16).unwrap();
+        assert_eq!(d.rect, rect);
+        assert_eq!(d.native, (160, 144));
+    }
+
+    #[test]
+    fn non_square_pixels() {
+        let (buf, rect) = synth(1920, 1080, 256, 224, 5, 4);
+        let f = Frame { data: &buf, width: 1920, height: 1080, stride: 1920 * 4 };
+        let d = detect(&f, 16).unwrap();
+        assert_eq!(d.rect, rect);
+        assert_eq!(d.native, (256, 224));
+    }
+
+    #[test]
+    fn all_black_is_none() {
+        let buf = vec![0u8; 64 * 64 * 4];
+        let f = Frame { data: &buf, width: 64, height: 64, stride: 256 };
+        assert!(detect(&f, 16).is_none());
+    }
+
+    #[test]
+    fn stabilizer_resists_dark_scene() {
+        let big = Detection { rect: Rect::new(0, 0, 100, 100), native: (10, 10) };
+        let small = Detection { rect: Rect::new(10, 10, 50, 50), native: (5, 5) };
+        let mut s = Stabilizer::default();
+        assert!(s.push(Some(big)));
+        for _ in 0..5 {
+            assert!(!s.push(Some(small)));
+        }
+        assert!(s.push(Some(small)));
+        assert_eq!(s.current(), Some(small));
+    }
+}

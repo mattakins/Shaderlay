@@ -114,3 +114,6 @@ reports/
 
 # Claude
 CLAUDE.md
+# Rust
+engine/target/
+app/src/main/jniLibs/

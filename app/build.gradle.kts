@@ -1,135 +1,92 @@
-import java.io.FileInputStream
-import java.util.Properties
-
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    id("io.gitlab.arturbosch.detekt")
-    id("org.jlleitschuh.gradle.ktlint")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "com.shaderlay.app"
-    compileSdk = 34
+    compileSdk = 36
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "com.shaderlay.app"
-        minSdk = 26
+        minSdk = 30
         targetSdk = 34
         versionCode = 1
-        versionName = "1.0"
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-
-        externalNativeBuild {
-            cmake {
-                cppFlags("")
-                arguments("-DANDROID_STL=c++_shared")
-            }
-        }
-
-        ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
-        }
+        versionName = "0.1.0"
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     buildTypes {
-        release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
-
-            // Enable signing for release builds
-            val keystorePropertiesFile = rootProject.file("keystore.properties")
-            if (keystorePropertiesFile.exists()) {
-                val keystoreProperties = Properties()
-                keystoreProperties.load(FileInputStream(keystorePropertiesFile))
-
-                signingConfig = signingConfigs.create("release") {
-                    keyAlias = keystoreProperties["keyAlias"] as String
-                    keyPassword = keystoreProperties["keyPassword"] as String
-                    storeFile = file(keystoreProperties["storeFile"] as String)
-                    storePassword = keystoreProperties["storePassword"] as String
-                }
-            } else {
-                // Use environment variables for CI/CD
-                signingConfig = signingConfigs.create("release") {
-                    keyAlias = System.getenv("SIGNING_KEY_ALIAS")
-                    keyPassword = System.getenv("SIGNING_KEY_PASSWORD")
-                    storeFile = System.getenv("SIGNING_STORE_FILE")?.let { file(it) }
-                    storePassword = System.getenv("SIGNING_STORE_PASSWORD")
-                }
-            }
-        }
-
         debug {
             applicationIdSuffix = ".debug"
-            versionNameSuffix = "-debug"
-            isDebuggable = true
+        }
+        release {
+            isMinifyEnabled = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
-    kotlinOptions {
-        jvmTarget = "1.8"
-    }
+    buildFeatures { compose = true }
 
-    buildFeatures {
-        viewBinding = true
+    androidResources {
+        // Shader sources and LUTs must stay uncompressed-agnostic; keep everything.
+        ignoreAssetsPattern = "!.git:!.DS_Store"
     }
+}
 
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
+kotlin {
+    compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
 
 dependencies {
-    implementation("androidx.core:core-ktx:1.12.0")
-    implementation("androidx.appcompat:appcompat:1.6.1")
-    implementation("com.google.android.material:material:1.11.0")
-    implementation("androidx.constraintlayout:constraintlayout:2.1.4")
-    implementation("androidx.lifecycle:lifecycle-service:2.7.0")
-    implementation("androidx.preference:preference-ktx:1.2.1")
-    implementation("androidx.activity:activity-ktx:1.8.2")
-    implementation("androidx.fragment:fragment-ktx:1.6.2")
-    implementation("androidx.documentfile:documentfile:1.0.1")
-
-    // Testing dependencies
-    testImplementation("junit:junit:4.13.2")
-    testImplementation("org.mockito:mockito-core:5.7.0")
-    testImplementation("org.mockito.kotlin:mockito-kotlin:5.2.1")
-    testImplementation("org.robolectric:robolectric:4.11.1")
-    testImplementation("androidx.test:core-ktx:1.5.0")
-    testImplementation("androidx.test.ext:junit-ktx:1.1.5")
-    testImplementation("com.google.truth:truth:1.1.4")
-
-    androidTestImplementation("androidx.test.ext:junit:1.1.5")
-    androidTestImplementation("androidx.test.espresso:espresso-core:3.5.1")
-    androidTestImplementation("androidx.test.espresso:espresso-intents:3.5.1")
-    androidTestImplementation("androidx.test:runner:1.5.2")
-    androidTestImplementation("androidx.test:rules:1.5.0")
-    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.2.0")
-
-    // Code quality
-    detektPlugins("io.gitlab.arturbosch.detekt:detekt-formatting:1.23.4")
+    implementation(platform("androidx.compose:compose-bom:2025.06.00"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.activity:activity-compose:1.10.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.1")
+    implementation("androidx.core:core-ktx:1.16.0")
+    implementation("androidx.documentfile:documentfile:1.1.0")
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    debugImplementation("androidx.compose.ui:ui-tooling")
 }
 
-detekt {
-    toolVersion = "1.23.4"
-    buildUponDefaultConfig = true
-    autoCorrect = false
+// Build the Rust engine with cargo-ndk and drop it into jniLibs.
+val buildEngine by tasks.registering(Exec::class) {
+    val engineDir = rootProject.file("engine")
+    val outDir = file("src/main/jniLibs")
+    inputs.dir(engineDir.resolve("src"))
+    inputs.file(engineDir.resolve("Cargo.toml"))
+    outputs.dir(outDir)
+    workingDir = engineDir
+    val home = System.getProperty("user.home")
+    val ndkDir = android.ndkDirectory
+    environment("ANDROID_NDK_HOME", ndkDir.absolutePath)
+    // glslang and SPIRV-Cross are C++ and need the shared C++ runtime next to the engine.
+    doLast {
+        val host = ndkDir.resolve("toolchains/llvm/prebuilt").listFiles()!!.first()
+        copy {
+            from(host.resolve("sysroot/usr/lib/aarch64-linux-android/libc++_shared.so"))
+            into(outDir.resolve("arm64-v8a"))
+        }
+    }
+    val toolchain = "$home/.rustup/toolchains/stable-${if (System.getProperty("os.arch") == "aarch64") "aarch64" else "x86_64"}-apple-darwin/bin"
+    environment("PATH", "$toolchain:$home/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:" + System.getenv("PATH"))
+    commandLine(
+        "$toolchain/cargo", "ndk",
+        "-t", "arm64-v8a", "-P", "30",
+        "-o", outDir.absolutePath,
+        "build", "--release",
+    )
 }
 
-tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {
-    jvmTarget = "1.8"
-}
+tasks.named("preBuild") { dependsOn(buildEngine) }
