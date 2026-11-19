@@ -40,7 +40,7 @@ class MainActivity : ComponentActivity() {
         }
         val app = application as ShaderlayApp
         setContent {
-            MaterialTheme(colorScheme = Palette) {
+            ShaderlayTheme {
                 ShaderlayScreen(
                     library = app.library,
                     accessibilityOn = accessibilityOn,
@@ -85,20 +85,3 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
-private val Palette = darkColorScheme(
-    primary = Color(0xFF8AB4FF),
-    onPrimary = Color(0xFF0B1A33),
-    primaryContainer = Color(0xFF1E2A44),
-    onPrimaryContainer = Color(0xFFDCE6FF),
-    secondary = Color(0xFFB7C4DE),
-    background = Color(0xFF0E1015),
-    surface = Color(0xFF0E1015),
-    surfaceVariant = Color(0xFF1A1D24),
-    surfaceContainer = Color(0xFF161920),
-    surfaceContainerHigh = Color(0xFF1C2028),
-    onSurface = Color(0xFFE4E6EB),
-    onSurfaceVariant = Color(0xFFA9AFBC),
-    outline = Color(0xFF3A3F4B),
-    error = Color(0xFFFF8A80),
-)

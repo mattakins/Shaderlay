@@ -1,0 +1,108 @@
+package com.shaderlay.app.ui
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.shaderlay.app.R
+
+/** True-black flat: elevation by lightness, colour only on data. */
+object Ink {
+    val ground = Color(0xFF000000)
+    val surface = Color(0xFF111111)
+    val raised = Color(0xFF2A2A2A)
+    val control = Color(0xFF444444)
+    val text = Color(0xFFFFFFFF)
+    val muted = Color(0xFFB4B4B4)
+    val faint = Color(0xFF949494)
+    val nav = Color(0xFFBBBBBB)
+
+    /** P1 phosphor green: the one data hue (the game area, live status). Never on buttons or tabs. */
+    val phosphor = Color(0xFF5CF08A)
+    val phosphorDim = Color(0xFF13281A)
+    val negative = Color(0xFFE5566F)
+    val negativeBg = Color(0xFF2C1A20)
+}
+
+object Shapes {
+    val card = RoundedCornerShape(20.dp)
+    val inner = RoundedCornerShape(12.dp)
+    val pill = RoundedCornerShape(999.dp)
+}
+
+@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+private fun inter(weight: Int) = Font(
+    R.font.inter,
+    weight = FontWeight(weight),
+    variationSettings = FontVariation.Settings(FontVariation.weight(weight)),
+)
+
+val InterFamily = FontFamily(inter(400), inter(500), inter(600))
+
+object Type {
+    private fun s(size: Int, weight: Int, line: Int, color: Color = Ink.text) = TextStyle(
+        fontFamily = InterFamily,
+        fontSize = size.sp,
+        lineHeight = line.sp,
+        fontWeight = FontWeight(weight),
+        color = color,
+        textAlign = TextAlign.Start,
+    )
+    val title = s(20, 600, 26)
+    val section = s(16, 500, 22)
+    val body = s(14, 400, 20)
+    val bodyMedium = s(14, 500, 20)
+    val small = s(12, 400, 16, Ink.muted)
+    val figure = s(14, 500, 20).copy(fontFeatureSettings = "tnum")
+}
+
+@Composable
+fun ShaderlayTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            primary = Ink.text,
+            onPrimary = Ink.ground,
+            background = Ink.ground,
+            surface = Ink.ground,
+            onSurface = Ink.text,
+            onSurfaceVariant = Ink.muted,
+            surfaceContainer = Ink.surface,
+            surfaceContainerHigh = Ink.raised,
+            outline = Ink.control,
+            error = Ink.negative,
+        ),
+        typography = Typography(
+            bodyLarge = Type.body,
+            bodyMedium = Type.body,
+            labelLarge = Type.bodyMedium,
+        ),
+        content = content,
+    )
+}
+
+/** A visible ring when a control has controller or keyboard focus. */
+fun Modifier.focusRing(shape: Shape = Shapes.pill): Modifier = composed {
+    var focused by remember { mutableStateOf(false) }
+    this
+        .onFocusChanged { focused = it.isFocused }
+        .then(if (focused) Modifier.border(2.dp, Ink.text, shape) else Modifier)
+}

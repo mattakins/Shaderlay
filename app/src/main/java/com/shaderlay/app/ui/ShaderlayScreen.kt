@@ -6,10 +6,13 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,35 +34,21 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Surface
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -66,12 +56,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.shaderlay.app.core.AreaConfig
+import com.shaderlay.app.core.EngineStatus
 import com.shaderlay.app.core.ProfileStore
 import com.shaderlay.app.core.Session
 import com.shaderlay.app.core.SessionState
@@ -84,6 +79,7 @@ import com.shaderlay.app.shaders.Source
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.Locale
 
 @Composable
@@ -98,6 +94,7 @@ fun ShaderlayScreen(
     val state by Session.state.collectAsState()
     val a11y by accessibilityOn.collectAsState()
     val message by messages.collectAsState()
+    val presets by library.presets.collectAsState()
 
     LaunchedEffect(message) {
         if (message != null && !message!!.endsWith("…")) {
@@ -106,154 +103,87 @@ fun ShaderlayScreen(
         }
     }
 
-    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        BoxWithConstraints(Modifier.safeDrawingPadding().padding(16.dp)) {
-            val wide = maxWidth > 720.dp
-            val controls: @Composable (Modifier) -> Unit = { m ->
-                Column(m.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Header(state)
-                    SetupCard(visible = !a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
-                    PowerCard(state, enabled = a11y || state.overlayConnected)
-                    ProfileCard(state)
-                    AreaCard(state)
-                    ScreenshotCard(state)
+    Box(Modifier.fillMaxSize().background(Ink.ground)) {
+        Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
+            TopBar(state, ready = a11y || state.overlayConnected)
+            BoxWithConstraints(Modifier.fillMaxSize().padding(bottom = 16.dp)) {
+                val wide = maxWidth > 640.dp
+                val left: @Composable (Modifier) -> Unit = { m ->
+                    Column(m.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        SetupCard(!a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
+                        NowShading(state, presets)
+                        AppProfileCard(state)
+                        PlacementCard(state.profile.config)
+                        ScreenshotCard(state)
+                    }
                 }
-            }
-            val browser: @Composable (Modifier) -> Unit = { m ->
-                BrowserPane(m, state, library, onImportFolder, messages)
-            }
-            if (wide) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    controls(Modifier.weight(0.42f).fillMaxHeight())
-                    browser(Modifier.weight(0.58f).fillMaxHeight())
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                    controls(Modifier.weight(0.5f))
-                    browser(Modifier.weight(0.5f))
-                }
-            }
-            AnimatedVisibility(
-                visible = message != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.BottomCenter),
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    tonalElevation = 6.dp,
-                ) {
-                    Text(message.orEmpty(), Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
+                val right: @Composable (Modifier) -> Unit = { m -> BrowserPane(m, state, library, onImportFolder, messages) }
+                if (wide) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        left(Modifier.weight(0.45f).fillMaxHeight())
+                        right(Modifier.weight(0.55f).fillMaxHeight())
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        left(Modifier.weight(0.5f))
+                        right(Modifier.weight(0.5f))
+                    }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun Header(state: SessionState) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Shaderlay", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.weight(1f))
-        val on = state.running
-        val color by animateColorAsState(if (on) Color(0xFF5BD68A) else MaterialTheme.colorScheme.outline, label = "dot")
-        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
-        Spacer(Modifier.width(8.dp))
-        val s = state.status
-        Text(
-            when {
-                state.starting -> "Starting…"
-                on && s != null -> String.format(Locale.US, "On · %.0f fps · %.1f ms", s.fps, s.frameMs)
-                on -> "On"
-                else -> "Off"
-            },
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun SectionCard(title: String, content: @Composable () -> Unit) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        modifier = Modifier.fillMaxWidth().animateContentSize(),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            content()
-        }
-    }
-}
-
-@Composable
-private fun SetupCard(visible: Boolean, onOpenAccessibility: () -> Unit, onOpenAppInfo: () -> Unit) {
-    AnimatedVisibility(visible, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-        SectionCard("One-time setup") {
+        AnimatedVisibility(
+            visible = message != null,
+            enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
+            exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Bottom),
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 24.dp),
+        ) {
             Text(
-                "Turn on Shaderlay under Accessibility. It draws the overlay above games and lets touches pass through.",
-                style = MaterialTheme.typography.bodyMedium,
+                message.orEmpty(),
+                style = Type.bodyMedium,
+                modifier = Modifier.clip(Shapes.pill).background(Ink.raised).padding(horizontal = 18.dp, vertical = 10.dp),
             )
-            Button(onClick = onOpenAccessibility) { Text("Open Accessibility settings") }
-            Text(
-                "Toggle grayed out? Open App info, tap ⋮, then Allow restricted settings.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            TextButton(onClick = onOpenAppInfo) { Text("Open App info") }
         }
     }
 }
 
+// ---- Shell ----
+
 @Composable
-private fun PowerCard(state: SessionState, enabled: Boolean) {
+private fun TopBar(state: SessionState, ready: Boolean) {
     val context = LocalContext.current
-    SectionCard("Overlay") {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Button(
-                enabled = enabled && !state.starting,
-                onClick = {
-                    if (state.running) CaptureService.stop(context) else ProjectionActivity.launch(context)
-                },
-            ) {
-                Crossfade(state.running to state.starting, label = "power") { (running, starting) ->
-                    Text(
-                        when {
-                            starting -> "Starting…"
-                            running -> "Stop"
-                            else -> "Start"
-                        },
-                    )
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            AnimatedVisibility(state.loadingPreset, enter = fadeIn(), exit = fadeOut()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Compiling shader…", style = MaterialTheme.typography.bodySmall)
-                }
-            }
+    Row(Modifier.fillMaxWidth().height(56.dp), verticalAlignment = Alignment.CenterVertically) {
+        Mark()
+        Spacer(Modifier.width(10.dp))
+        Text("Shaderlay", style = Type.section.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(600)))
+        Spacer(Modifier.width(18.dp))
+        ProfileSwitcher(state)
+        Spacer(Modifier.weight(1f))
+        LiveStatus(state)
+        Spacer(Modifier.width(14.dp))
+        PrimaryPill(
+            text = when {
+                state.starting -> "Starting…"
+                state.running -> "Stop"
+                else -> "Start"
+            },
+            enabled = ready && !state.starting,
+        ) {
+            if (state.running) CaptureService.stop(context) else ProjectionActivity.launch(context)
         }
-        val err = state.startError ?: state.presetError ?: state.status?.error
-        AnimatedVisibility(err != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Text(err.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-        }
-        val s = state.status
-        AnimatedVisibility(state.running && s?.content != null, enter = fadeIn(), exit = fadeOut()) {
-            val c = s?.content
-            val n = s?.native
-            if (c != null && n != null) {
-                val kx = if (n[0] > 0) c[2] / n[0] else 1
-                val ky = if (n[1] > 0) c[3] / n[1] else 1
-                Text(
-                    "Game area ${c[2]}×${c[3]} · original ${n[0]}×${n[1]}" +
-                        if (kx > 1 || ky > 1) " · ${kx}×$ky scale" else "",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+    }
+}
+
+/** The product mark: a screen with three scanlines in phosphor. */
+@Composable
+private fun Mark() {
+    Canvas(Modifier.size(22.dp)) {
+        val r = CornerRadius(5.dp.toPx())
+        drawRoundRect(Ink.raised, cornerRadius = r)
+        val pad = 5.dp.toPx()
+        val h = 2.dp.toPx()
+        for (i in 0..2) {
+            val y = pad + i * (size.height - 2 * pad - h) / 2
+            drawRect(Ink.phosphor, Offset(pad, y), Size(size.width - 2 * pad, h))
         }
     }
 }
@@ -263,91 +193,337 @@ private fun appLabel(context: Context, pkg: String): String = runCatching {
     pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
 }.getOrDefault(pkg)
 
+private fun isLaunchable(context: Context, pkg: String): Boolean =
+    context.packageManager.getLaunchIntentForPackage(pkg) != null &&
+        !pkg.contains("launcher") && pkg != context.packageName
+
 @Composable
-private fun ProfileCard(state: SessionState) {
+private fun ProfileSwitcher(state: SessionState) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
-    val keys = remember(state.editingKey, state.profile) { Session.appProfiles() }
+    val keys = remember(state.editingKey, state.profile, open) { Session.appProfiles() }
     fun label(key: String) = if (key == ProfileStore.DEFAULT) "All apps" else appLabel(context, key)
-
-    SectionCard("Profile") {
-        Box {
-            OutlinedButton(onClick = { open = true }) {
-                Text(label(state.editingKey), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("  ▾")
-            }
-            DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-                (listOf(ProfileStore.DEFAULT) + keys).forEach { key ->
-                    DropdownMenuItem(text = { Text(label(key)) }, onClick = {
-                        open = false
-                        Session.edit(key)
-                    })
-                }
-            }
+    Box {
+        Row(
+            Modifier.focusRing().clip(Shapes.pill).clickable { open = true }.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(label(state.editingKey), style = Type.bodyMedium.copy(color = Ink.nav), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("  ▾", style = Type.small)
         }
-        val last = state.lastAppPackage
-        if (last != null && last !in keys && state.editingKey == ProfileStore.DEFAULT) {
-            TextButton(onClick = { Session.createAppProfile(last) }) {
-                Text("Add profile for ${appLabel(context, last)}")
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Ink.raised) {
+            (listOf(ProfileStore.DEFAULT) + keys).forEach { key ->
+                DropdownMenuItem(
+                    text = { Text(label(key), style = Type.body.copy(color = if (key == state.editingKey) Ink.text else Ink.nav)) },
+                    onClick = { open = false; Session.edit(key) },
+                )
             }
-        }
-        if (state.editingKey != ProfileStore.DEFAULT) {
-            ToggleRow("Shade this app", state.profile.enabled) { Session.setEnabled(it) }
-            TextButton(onClick = { Session.deleteAppProfile(state.editingKey) }) { Text("Delete this profile") }
+            val last = state.lastAppPackage
+            if (last != null && last !in keys && isLaunchable(context, last)) {
+                DropdownMenuItem(
+                    text = { Text("New profile for ${appLabel(context, last)}", style = Type.body) },
+                    onClick = { open = false; Session.createAppProfile(last) },
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun ToggleRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+private fun LiveStatus(state: SessionState) {
+    val dot by animateColorAsState(if (state.running) Ink.phosphor else Ink.control, label = "dot")
+    val s = state.status
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
+        Spacer(Modifier.width(8.dp))
+        Crossfade(state.running to (s != null), label = "status") { (on, hasStatus) ->
+            Text(
+                when {
+                    on && hasStatus -> String.format(Locale.US, "%.0f fps", s?.fps ?: 0f)
+                    on -> "On"
+                    else -> "Off"
+                },
+                style = Type.figure.copy(color = Ink.muted),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PrimaryPill(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (enabled) Ink.text else Ink.raised, label = "pbg")
+    val fg by animateColorAsState(if (enabled) Ink.ground else Ink.faint, label = "pfg")
+    Box(
+        Modifier.focusRing().clip(Shapes.pill).background(bg)
+            .clickable(enabled = enabled, onClick = onClick)
+            .height(36.dp).padding(horizontal = 20.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Crossfade(text, label = "ptext") { Text(it, style = Type.bodyMedium.copy(color = fg)) }
+    }
+}
+
+@Composable
+private fun SecondaryPill(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        Modifier.focusRing().clip(Shapes.pill).background(Ink.raised)
+            .clickable(enabled = enabled, onClick = onClick)
+            .height(36.dp).padding(horizontal = 18.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = Type.bodyMedium.copy(color = if (enabled) Ink.text else Ink.faint))
+    }
+}
+
+@Composable
+private fun TextAction(text: String, color: Color = Ink.muted, onClick: () -> Unit) {
+    Text(
+        text,
+        style = Type.bodyMedium.copy(color = color),
+        modifier = Modifier.focusRing().clip(Shapes.pill).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+private fun Panel(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(
+        modifier.fillMaxWidth().clip(Shapes.card).background(Ink.surface).animateContentSize().padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) { content() }
+}
+
+// ---- Left column ----
+
+@Composable
+private fun SetupCard(visible: Boolean, onOpenAccessibility: () -> Unit, onOpenAppInfo: () -> Unit) {
+    AnimatedVisibility(visible, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        Panel {
+            Text("Turn on Shaderlay in Accessibility", style = Type.section)
+            Text(
+                "It draws the shader above your games and lets touches through. Shaderlay doesn't read the screen's text or your input.",
+                style = Type.body.copy(color = Ink.muted),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                PrimaryPill("Open Accessibility", onClick = onOpenAccessibility)
+                TextAction("Toggle grayed out?", onClick = onOpenAppInfo)
+            }
+        }
+    }
+}
+
+private fun prettyCategory(p: Preset): String {
+    val c = p.category.split('/').joinToString(" · ") { part ->
+        when (part) {
+            "crt" -> "CRT"
+            "ntsc" -> "NTSC"
+            "." -> "Basic"
+            else -> part.replace('-', ' ').replace('_', ' ').replaceFirstChar { it.uppercase() }
+        }
+    }
+    return if (p.source == Source.Bundled) c else "${p.source.label} · $c"
+}
+
+/** The screen's question: what is shading my game, and where is the game? */
+@Composable
+private fun NowShading(state: SessionState, presets: List<Preset>) {
+    val preset = presets.firstOrNull { it.path == state.profile.preset }
+    val name = preset?.name ?: state.profile.preset?.let { File(it).nameWithoutExtension } ?: "No shader"
+    Panel {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Column(Modifier.weight(1f)) {
+                Crossfade(name, label = "name") { Text(it, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                Text(
+                    when {
+                        preset != null -> prettyCategory(preset)
+                        state.profile.preset == null -> "Pick one from the list"
+                        else -> "Preset file missing"
+                    },
+                    style = Type.small,
+                )
+            }
+            AnimatedVisibility(state.loadingPreset, enter = fadeIn(), exit = fadeOut()) {
+                Text("Compiling…", style = Type.small)
+            }
+        }
+        GameAreaDiagram(state.status, state.running, state.profile.config)
+        AreaFacts(state)
+        val err = state.startError ?: state.presetError ?: state.status?.error
+        AnimatedVisibility(err != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Text(
+                err.orEmpty(),
+                style = Type.small.copy(color = Ink.negative),
+                modifier = Modifier.clip(Shapes.inner).background(Ink.negativeBg).padding(10.dp),
+            )
+        }
+    }
+}
+
+/** A miniature of the screen: the game it found in phosphor, the shaded image in white when it differs. */
+@Composable
+private fun GameAreaDiagram(status: EngineStatus?, running: Boolean, config: AreaConfig) {
+    val cw = status?.captureW?.takeIf { it > 0 } ?: 1920
+    val ch = status?.captureH?.takeIf { it > 0 } ?: 1080
+    val c = status?.content
+    val o = status?.outputRect
+    @Composable
+    fun anim(v: Float, label: String) = animateFloatAsState(v, tween(320), label = label)
+    val gx by anim(c?.get(0)?.toFloat()?.div(cw) ?: 0.21f, "gx")
+    val gy by anim(c?.get(1)?.toFloat()?.div(ch) ?: 0.04f, "gy")
+    val gw by anim(c?.get(2)?.toFloat()?.div(cw) ?: 0.58f, "gw")
+    val gh by anim(c?.get(3)?.toFloat()?.div(ch) ?: 0.92f, "gh")
+    val ox by anim(o?.get(0)?.toFloat()?.div(cw) ?: gx, "ox")
+    val oy by anim(o?.get(1)?.toFloat()?.div(ch) ?: gy, "oy")
+    val ow by anim(o?.get(2)?.toFloat()?.div(cw) ?: gw, "ow")
+    val oh by anim(o?.get(3)?.toFloat()?.div(ch) ?: gh, "oh")
+    val alpha by animateFloatAsState(if (running && c != null) 1f else 0.35f, tween(320), label = "a")
+    val showOutput = running && o != null && c != null && (o[0] != c[0] || o[1] != c[1] || o[2] != c[2] || o[3] != c[3])
+
+    Canvas(Modifier.fillMaxWidth().aspectRatio(cw.toFloat() / ch).clip(Shapes.inner).background(Ink.ground)) {
+        val w = size.width
+        val h = size.height
+        // Scanlines inside the game area, so it reads as the shaded image.
+        val left = gx * w
+        val top = gy * h
+        val gwPx = gw * w
+        val ghPx = gh * h
+        drawRect(Ink.phosphorDim.copy(alpha = alpha), Offset(left, top), Size(gwPx, ghPx))
+        val step = 3.dp.toPx()
+        var y = top + step / 2
+        while (y < top + ghPx) {
+            drawRect(Ink.phosphor.copy(alpha = 0.18f * alpha), Offset(left, y), Size(gwPx, 1f))
+            y += step
+        }
+        drawRect(Ink.phosphor.copy(alpha = alpha), Offset(left, top), Size(gwPx, ghPx), style = Stroke(1.5.dp.toPx()))
+        if (showOutput) {
+            drawRect(Ink.text, Offset(ox * w, oy * h), Size(ow * w, oh * h), style = Stroke(1.dp.toPx()))
+        }
+    }
+}
+
+@Composable
+private fun AreaFacts(state: SessionState) {
+    val s = state.status
+    val c = s?.content
+    val n = s?.native
+    val o = s?.outputRect
+    @Composable
+    fun fact(label: String, value: String) {
+        Row(Modifier.fillMaxWidth()) {
+            Text(label, style = Type.body.copy(color = Ink.muted), modifier = Modifier.weight(1f))
+            Text(value, style = Type.figure)
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (!state.running || c == null || n == null) {
+            fact("Game", "—")
+            fact("Original", "—")
+            Text(
+                if (state.running) "Looking for the game…" else "Start Shaderlay and open a game to find it.",
+                style = Type.small,
+            )
+        } else {
+            val kx = if (n[0] > 0) c[2] / n[0] else 1
+            val ky = if (n[1] > 0) c[3] / n[1] else 1
+            fact("Game", "${c[2]} × ${c[3]}")
+            fact("Original", "${n[0]} × ${n[1]}" + if (kx > 1 || ky > 1) "  ·  ${if (kx == ky) "$kx×" else "$kx×$ky"}" else "")
+            if (o != null && (o[2] != c[2] || o[3] != c[3])) fact("Shaded", "${o[2]} × ${o[3]}")
+        }
+    }
+}
+
+@Composable
+private fun AppProfileCard(state: SessionState) {
+    val context = LocalContext.current
+    AnimatedVisibility(
+        state.editingKey != ProfileStore.DEFAULT,
+        enter = expandVertically() + fadeIn(),
+        exit = shrinkVertically() + fadeOut(),
+    ) {
+        Panel {
+            Text(appLabel(context, state.editingKey), style = Type.section)
+            ToggleRow("Shade this app", "Off leaves this app untouched.", state.profile.enabled) { Session.setEnabled(it) }
+            Row {
+                TextAction("Back to All apps") { Session.edit(ProfileStore.DEFAULT) }
+                Spacer(Modifier.weight(1f))
+                TextAction("Delete profile", Ink.negative) { Session.deleteAppProfile(state.editingKey) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Segments(label: String, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, style = Type.bodyMedium)
+        Row(
+            Modifier.fillMaxWidth().clip(Shapes.pill).background(Ink.ground).padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            options.forEach { (value, text) ->
+                val on = value == selected
+                val bg by animateColorAsState(if (on) Ink.raised else Color.Transparent, label = "seg")
+                val fg by animateColorAsState(if (on) Ink.text else Ink.nav, label = "segfg")
+                Box(
+                    Modifier.weight(1f).focusRing().clip(Shapes.pill).background(bg)
+                        .clickable { onSelect(value) }.height(32.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text(text, style = Type.bodyMedium.copy(color = fg), maxLines = 1) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(title: String, description: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onChange(!checked) },
+        Modifier.fillMaxWidth().focusRing(Shapes.inner).clip(Shapes.inner).clickable { onChange(!checked) }.padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = onChange)
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun Choice(label: String, options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            options.forEachIndexed { i, (value, text) ->
-                SegmentedButton(
-                    selected = value == selected,
-                    onClick = { onSelect(value) },
-                    shape = SegmentedButtonDefaults.itemShape(i, options.size),
-                ) { Text(text, maxLines = 1) }
-            }
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.bodyMedium)
+            if (description != null) Text(description, style = Type.small)
         }
+        Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Ink.ground,
+                checkedTrackColor = Ink.text,
+                checkedBorderColor = Ink.text,
+                uncheckedThumbColor = Ink.faint,
+                uncheckedTrackColor = Ink.ground,
+                uncheckedBorderColor = Ink.control,
+            ),
+        )
     }
 }
 
 @Composable
-private fun AreaCard(state: SessionState) {
-    val c = state.profile.config
+private fun PlacementCard(c: AreaConfig) {
     fun set(f: (AreaConfig) -> AreaConfig) = Session.setConfig(f(c))
-    SectionCard("Game area") {
-        Choice(
+    Panel {
+        Text("Placement", style = Type.section)
+        Segments(
+            "Shaded image",
+            listOf("match" to "Same", "integer" to "Integer", "fit" to "Fit", "stretch" to "Stretch"),
+            c.output,
+        ) { v -> set { it.copy(output = v) } }
+        Segments(
             "Find the game",
             listOf("auto" to "Automatic", "full" to "Whole screen"),
             if (c.area == "manual") "auto" else c.area,
         ) { v -> set { it.copy(area = v) } }
-        Choice(
-            "Shaded image size",
-            listOf("match" to "Same", "integer" to "Integer", "fit" to "Fit", "stretch" to "Stretch"),
-            c.output,
-        ) { v -> set { it.copy(output = v) } }
-        Choice(
-            "Outside the game",
+        Segments(
+            "Around the game",
             listOf("auto" to "Auto", "black" to "Black", "transparent" to "Show app"),
             c.background,
         ) { v -> set { it.copy(background = v) } }
-        ToggleRow("Detect original resolution", c.nativeDetect) { v -> set { it.copy(nativeDetect = v) } }
-        ToggleRow("Smooth final scaling", c.smoothOutput) { v -> set { it.copy(smoothOutput = v) } }
+        ToggleRow(
+            "Use the original resolution",
+            "Feeds the shader the game's real pixels, like RetroArch does.",
+            c.nativeDetect,
+        ) { v -> set { it.copy(nativeDetect = v) } }
+        ToggleRow("Smooth final scaling", "Softens edges in Fit and Stretch.", c.smoothOutput) { v -> set { it.copy(smoothOutput = v) } }
     }
 }
 
@@ -355,21 +531,17 @@ private fun AreaCard(state: SessionState) {
 private fun ScreenshotCard(state: SessionState) {
     val context = LocalContext.current
     fun send(action: String) = context.startService(Intent(context, OverlayService::class.java).setAction(action))
-    SectionCard("Screenshots") {
+    Panel {
+        Text("Screenshots", style = Type.section)
         Text(
-            "System screenshots don't include the shader. Use these, or the notification button while playing.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            "The usual screenshot buttons skip the shader. While playing, use the notification's Screenshot button.",
+            style = Type.body.copy(color = Ink.muted),
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(enabled = state.running, onClick = { send(OverlayService.ACTION_SNAPSHOT) }) {
-                Text("Save shaded image")
-            }
-        }
+        SecondaryPill("Save the shaded image", enabled = state.running) { send(OverlayService.ACTION_SNAPSHOT) }
     }
 }
 
-// ---- Right pane: presets, parameters, library ----
+// ---- Right column ----
 
 @Composable
 private fun BrowserPane(
@@ -379,23 +551,31 @@ private fun BrowserPane(
     onImportFolder: () -> Unit,
     messages: MutableStateFlow<String?>,
 ) {
-    var tab by remember { mutableStateOf(0) }
-    Card(
-        modifier,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-    ) {
-        Column {
-            TabRow(selectedTabIndex = tab, containerColor = Color.Transparent) {
-                listOf("Shaders", "Parameters", "Library").forEachIndexed { i, t ->
-                    Tab(selected = tab == i, onClick = { tab = i }, text = { Text(t) })
+    var tab by remember { mutableIntStateOf(0) }
+    Column(modifier.clip(Shapes.card).background(Ink.surface)) {
+        Row(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            listOf("Shaders", "Parameters", "Library").forEachIndexed { i, t ->
+                val on = tab == i
+                val fg by animateColorAsState(if (on) Ink.text else Ink.nav, label = "tab")
+                val bar by animateColorAsState(if (on) Ink.text else Color.Transparent, label = "bar")
+                Column(
+                    Modifier.focusRing(Shapes.inner).clip(Shapes.inner).clickable { tab = i }.padding(horizontal = 10.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        if (i == 1 && state.params.isNotEmpty()) "$t  ${state.params.count { it.maximum > it.minimum }}" else t,
+                        style = Type.bodyMedium.copy(color = fg),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Box(Modifier.height(2.dp).width(28.dp).background(bar))
                 }
             }
-            Crossfade(tab, label = "tab") { t ->
-                when (t) {
-                    0 -> PresetList(state, library)
-                    1 -> ParamList(state)
-                    else -> LibraryPane(library, onImportFolder, messages)
-                }
+        }
+        Crossfade(tab, label = "pane") { t ->
+            when (t) {
+                0 -> PresetList(state, library)
+                1 -> ParamList(state)
+                else -> LibraryPane(library, onImportFolder, messages)
             }
         }
     }
@@ -407,79 +587,95 @@ private fun PresetList(state: SessionState, library: ShaderLibrary) {
     var query by remember { mutableStateOf("") }
     val filtered = remember(presets, query) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) presets
-        else presets.filter { q in it.name.lowercase() || q in it.category.lowercase() }
+        if (q.isEmpty()) presets else presets.filter { q in it.name.lowercase() || q in it.category.lowercase() }
     }
-    Column(Modifier.padding(12.dp)) {
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            singleLine = true,
-            placeholder = { Text("Search ${presets.size} shaders") },
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
+    Column(Modifier.padding(horizontal = 12.dp)) {
+        SearchField(query, "Search ${presets.size} shaders") { query = it }
+        Spacer(Modifier.height(6.dp))
         LazyColumn(Modifier.fillMaxSize()) {
-            item {
-                PresetRow("None", "Show the game unshaded", state.profile.preset == null) { Session.selectPreset(null) }
+            item(key = "none") {
+                PresetRow("None", "The game as it is", state.profile.preset == null) { Session.selectPreset(null) }
             }
             var lastHeader: String? = null
             filtered.forEach { p ->
-                val header = "${p.source.label} · ${p.category}"
+                val header = prettyCategory(p)
                 if (header != lastHeader) {
                     lastHeader = header
                     item(key = "h:$header") {
-                        Text(
-                            header,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 12.dp, bottom = 4.dp, start = 8.dp),
-                        )
+                        Text(header, style = Type.small, modifier = Modifier.padding(start = 12.dp, top = 16.dp, bottom = 4.dp))
                     }
                 }
                 item(key = p.path) {
                     PresetRow(p.name, null, state.profile.preset == p.path) { Session.selectPreset(p.path) }
                 }
             }
+            if (filtered.isEmpty()) {
+                item { Text("No shader matches “$query”.", style = Type.body.copy(color = Ink.muted), modifier = Modifier.padding(12.dp)) }
+            }
+            item { Spacer(Modifier.height(12.dp)) }
         }
     }
 }
 
 @Composable
-private fun PresetRow(name: String, detail: String?, selected: Boolean, onClick: () -> Unit) {
-    val bg by animateColorAsState(
-        if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-        label = "sel",
+private fun SearchField(value: String, placeholder: String, onChange: (String) -> Unit) {
+    BasicTextField(
+        value = value,
+        onValueChange = onChange,
+        singleLine = true,
+        textStyle = Type.body,
+        cursorBrush = SolidColor(Ink.text),
+        modifier = Modifier.fillMaxWidth().focusRing().clip(Shapes.pill).background(Ink.ground).height(40.dp),
+        decorationBox = { inner ->
+            Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text(placeholder, style = Type.body.copy(color = Ink.faint))
+                inner()
+            }
+        },
     )
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(bg).clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+}
+
+@Composable
+private fun PresetRow(name: String, detail: String?, selected: Boolean, onClick: () -> Unit) {
+    val bg by animateColorAsState(if (selected) Ink.raised else Color.Transparent, label = "row")
+    Row(
+        Modifier.fillMaxWidth().focusRing(Shapes.inner).clip(Shapes.inner).background(bg).clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(name, style = MaterialTheme.typography.bodyLarge)
-        if (detail != null) {
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Column(Modifier.weight(1f)) {
+            Text(name, style = Type.bodyMedium.copy(color = if (selected) Ink.text else Ink.nav))
+            if (detail != null) Text(detail, style = Type.small)
+        }
+        AnimatedVisibility(selected, enter = fadeIn(), exit = fadeOut()) {
+            Text("In use", style = Type.small)
         }
     }
 }
 
 @Composable
 private fun ParamList(state: SessionState) {
-    Column(Modifier.padding(12.dp)) {
+    Column(Modifier.padding(horizontal = 16.dp)) {
         when {
             state.profile.preset == null -> Hint("Pick a shader to see its settings.")
-            state.paramsError != null -> Text(state.paramsError, color = MaterialTheme.colorScheme.error)
+            state.paramsError != null -> Hint(state.paramsError)
             state.params.isEmpty() -> Hint("This shader has no settings.")
             else -> {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                val changed = state.params.count { it.value != it.initial }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
                     Text(
-                        "${state.params.size} settings",
-                        Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelLarge,
+                        if (changed == 0) "All at the shader's defaults" else "$changed changed from the defaults",
+                        style = Type.small,
+                        modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = { Session.resetParams() }) { Text("Reset all") }
+                    AnimatedVisibility(changed > 0, enter = fadeIn(), exit = fadeOut()) {
+                        TextAction("Reset all") { Session.resetParams() }
+                    }
                 }
+                val prefix = remember(state.params) { commonPrefix(state.params) }
                 LazyColumn(Modifier.fillMaxSize()) {
-                    items(state.params, key = { it.id }) { ParamRow(it) }
+                    items(state.params, key = { it.id }) { ParamRow(it, prefix) }
+                    item { Spacer(Modifier.height(12.dp)) }
                 }
             }
         }
@@ -488,42 +684,71 @@ private fun ParamList(state: SessionState) {
 
 @Composable
 private fun Hint(text: String) {
-    Text(text, Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(text, style = Type.body.copy(color = Ink.muted), modifier = Modifier.padding(vertical = 16.dp))
 }
 
+/** A word most parameter names start with (e.g. "CRTGeom"), dropped from the labels. */
+private fun commonPrefix(params: List<ShaderParam>): String {
+    val words = params.filter { it.maximum > it.minimum }.map { it.description.trim().substringBefore(' ', "") }
+    if (words.size < 3) return ""
+    val (word, count) = words.filter { it.isNotEmpty() }.groupingBy { it }.eachCount().maxByOrNull { it.value } ?: return ""
+    return if (count >= words.size * 0.6) "$word " else ""
+}
+
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
-private fun ParamRow(p: ShaderParam) {
-    // Parameters whose range is a single value are section labels in many presets.
+private fun ParamRow(p: ShaderParam, prefix: String) {
+    // A parameter whose range is a single value is a section label in many presets.
     if (p.maximum <= p.minimum) {
-        Text(
-            p.description.trim(),
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.padding(top = 12.dp, bottom = 2.dp),
-        )
+        val label = p.description.trim().trim('-', '=', ' ', '[', ']', '*', '#', ':').ifEmpty { return }
+        Text(label, style = Type.small.copy(color = Ink.faint), modifier = Modifier.padding(top = 18.dp, bottom = 2.dp))
         return
     }
+    val name = p.description.trim().removePrefix(prefix).trim().replaceFirstChar { it.uppercase() }
     var local by remember(p.id, p.value) { mutableFloatStateOf(p.value) }
-    val stepCount = if (p.step > 0f) ((p.maximum - p.minimum) / p.step).toInt() - 1 else 0
-    Column(Modifier.padding(vertical = 4.dp)) {
-        Row {
-            Text(
-                p.description.trim(),
-                Modifier.weight(1f),
-                style = MaterialTheme.typography.bodyMedium,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(formatValue(local, p.step), style = MaterialTheme.typography.labelLarge)
+
+    // On/off parameters read better as a switch.
+    if (p.minimum == 0f && p.maximum == 1f && p.step == 1f) {
+        Box(Modifier.padding(top = 6.dp)) {
+            ToggleRow(name, null, local >= 0.5f) { on ->
+                local = if (on) 1f else 0f
+                Session.setParam(p.id, local)
+            }
         }
+        return
+    }
+
+    val stepCount = if (p.step > 0f) ((p.maximum - p.minimum) / p.step).toInt() - 1 else 0
+    Column(Modifier.padding(top = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(name, style = Type.body, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Spacer(Modifier.width(12.dp))
+            Text(formatValue(local, p.step), style = Type.figure.copy(color = if (local != p.initial) Ink.text else Ink.muted))
+        }
+        val colors = SliderDefaults.colors(
+            thumbColor = Ink.text,
+            activeTrackColor = Ink.text,
+            inactiveTrackColor = Ink.raised,
+            activeTickColor = Color.Transparent,
+            inactiveTickColor = Color.Transparent,
+        )
         Slider(
             value = local,
-            onValueChange = {
-                local = it
-                Session.setParam(p.id, it)
-            },
+            onValueChange = { local = it; Session.setParam(p.id, it) },
             valueRange = p.minimum..p.maximum,
-            steps = if (stepCount in 1..200) stepCount else 0,
+            steps = if (stepCount in 1..100) stepCount else 0,
+            colors = colors,
+            thumb = { Box(Modifier.size(18.dp).clip(CircleShape).background(Ink.text)) },
+            track = { st ->
+                SliderDefaults.Track(
+                    sliderState = st,
+                    colors = colors,
+                    modifier = Modifier.height(4.dp),
+                    drawStopIndicator = null,
+                    thumbTrackGapSize = 0.dp,
+                )
+            },
+            modifier = Modifier.height(32.dp).focusRing(),
         )
     }
 }
@@ -546,31 +771,19 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
     var imported by remember { mutableStateOf(library.importedFolders()) }
     val presets by library.presets.collectAsState()
     LaunchedEffect(presets) { imported = library.importedFolders() }
+    val counts = presets.groupingBy { it.source }.eachCount()
 
     Column(
-        Modifier.padding(16.dp).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text("Full libretro library", style = MaterialTheme.typography.titleSmall)
-        Text(
-            if (hasFull) "Installed · ${presets.count { it.source == Source.Full }} presets"
-            else "About 2,000 presets from libretro's slang-shaders. Downloads roughly 80 MB.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        AnimatedVisibility(progress != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            val (read, total) = progress ?: (0L to -1L)
-            Column {
-                if (total > 0) {
-                    LinearProgressIndicator(progress = { read.toFloat() / total }, Modifier.fillMaxWidth())
-                } else {
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                }
-                Text("${read / 1_000_000} MB", style = MaterialTheme.typography.bodySmall)
-            }
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(enabled = progress == null, onClick = {
+        LibraryRow("Included", "${counts[Source.Bundled] ?: 0} presets picked for handhelds")
+        LibraryRow(
+            "Full libretro library",
+            if (hasFull) "${counts[Source.Full] ?: 0} presets installed" else "About 2,000 presets · roughly 80 MB download",
+        ) {
+            if (hasFull && progress == null) TextAction("Remove") { scope.launch { library.removeFull(); hasFull = false } }
+            SecondaryPill(if (hasFull) "Update" else "Download", enabled = progress == null) {
                 progress = 0L to -1L
                 scope.launch {
                     val err = library.downloadFull { r, t -> progress = r to t }
@@ -578,30 +791,44 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
                     hasFull = library.hasFullLibrary
                     messages.value = err ?: "Full library installed"
                 }
-            }) { Text(if (hasFull) "Update" else "Download") }
-            if (hasFull) {
-                OutlinedButton(enabled = progress == null, onClick = {
-                    scope.launch {
-                        library.removeFull()
-                        hasFull = false
-                    }
-                }) { Text("Remove") }
             }
         }
-
-        Spacer(Modifier.height(8.dp))
-        Text("Your folders", style = MaterialTheme.typography.titleSmall)
-        Text(
-            "Copy a folder of .slangp presets into Shaderlay, like RetroArch's shaders folder.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        FilledTonalButton(onClick = onImportFolder) { Text("Import a folder") }
+        AnimatedVisibility(progress != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            val (read, total) = progress ?: (0L to -1L)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val frac by animateFloatAsState(if (total > 0) read.toFloat() / total else 0f, label = "dl")
+                Box(Modifier.fillMaxWidth().height(4.dp).clip(Shapes.pill).background(Ink.raised)) {
+                    Box(Modifier.fillMaxWidth(if (total > 0) frac else 0.08f).height(4.dp).background(Ink.text))
+                }
+                Text(
+                    if (total > 0) "${read / 1_000_000} of ${total / 1_000_000} MB" else "${read / 1_000_000} MB downloaded",
+                    style = Type.figure.copy(color = Ink.muted),
+                )
+            }
+        }
+        LibraryRow("Your folders", if (imported.isEmpty()) "Copy in a folder of .slangp presets, like RetroArch's shaders" else "${counts[Source.Imported] ?: 0} presets from ${imported.size} folder${if (imported.size == 1) "" else "s"}") {
+            SecondaryPill("Import", onClick = onImportFolder)
+        }
         imported.forEach { name ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(name, Modifier.weight(1f))
-                TextButton(onClick = { scope.launch { library.removeImported(name) } }) { Text("Remove") }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 12.dp)) {
+                Text(name, style = Type.body, modifier = Modifier.weight(1f))
+                TextAction("Remove") { scope.launch { library.removeImported(name) } }
             }
         }
+        Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun LibraryRow(title: String, detail: String, actions: @Composable () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().clip(Shapes.inner).background(Ink.ground).padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.bodyMedium)
+            Text(detail, style = Type.small)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { actions() }
     }
 }
