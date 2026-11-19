@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use super::egl::{Egl, EglImage, GL_TEXTURE_EXTERNAL_OES};
 use super::gfx::{external_texture, Gfx, Target};
-use crate::detect::{self, Detection, Stabilizer};
+use super::probe::Detector;
+use crate::detect::{Detection, Stabilizer};
 use crate::layout::{output_rect, OutputMode, Rect};
 
 /// Lines in the estimated original image when the real one can't be measured.
@@ -249,7 +250,7 @@ struct Engine {
     source: Option<Target>,
     shaded: Option<Target>,
     probe: Option<Target>,
-    probe_buf: Vec<u8>,
+    detector: Detector,
     /// Pixel buffer for asynchronous probe readback, and its size in bytes.
     probe_pbo: Option<(glow::Buffer, i32)>,
     native_estimated: bool,
@@ -312,7 +313,7 @@ impl Engine {
             source: None,
             shaded: None,
             probe: None,
-            probe_buf: Vec::new(),
+            detector: Detector::new(),
             probe_pbo: None,
             native_estimated: false,
             pending_probe: None,
@@ -828,12 +829,12 @@ impl Engine {
                 let now = Instant::now();
                 let held = self.detect_holdoff.is_some_and(|t| now < t);
                 // A readback started on an earlier frame: use it once the GPU has finished it.
-                if let Some(d) = self.finish_probe() {
+                if let Some(d) = self.poll_probe() {
                     if self.stabilizer.push(d) {
                         log::info!("game area {:?}", self.stabilizer.current());
                     }
                 }
-                if now >= self.next_probe && !held && self.pending_probe.is_none() {
+                if now >= self.next_probe && !held && self.pending_probe.is_none() && self.detector.idle() {
                     // Look often until the game is found, then twice a second.
                     let settling = now < self.settle_until || self.stabilizer.current().is_none();
                     self.next_probe = now + Duration::from_millis(if settling { 150 } else { 500 });
@@ -911,10 +912,18 @@ impl Engine {
         Ok(())
     }
 
-    /// Read a finished probe, if the GPU is done with it. Never waits.
-    fn finish_probe(&mut self) -> Option<Option<Detection>> {
-        let (fence, w, h) = self.pending_probe?;
+    /// Advance the probe without waiting: hand a finished readback to the detection thread,
+    /// release the buffer once it's copied, and return a finished detection.
+    fn poll_probe(&mut self) -> Option<Option<Detection>> {
         let (pbo, bytes) = self.probe_pbo?;
+        let p = self.detector.poll();
+        if p.released {
+            unsafe { self.unmap_probe(pbo) };
+        }
+        if p.result.is_some() {
+            return p.result;
+        }
+        let (fence, w, h) = self.pending_probe?;
         unsafe {
             let gl = &self.gl;
             let state = gl.client_wait_sync(fence, 0, 0);
@@ -925,22 +934,22 @@ impl Engine {
             self.pending_probe = None;
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(pbo));
             let ptr = gl.map_buffer_range(glow::PIXEL_PACK_BUFFER, 0, bytes, glow::MAP_READ_BIT);
+            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
             if ptr.is_null() {
-                gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
                 return None;
             }
-            self.probe_buf.clear();
-            self.probe_buf.extend_from_slice(std::slice::from_raw_parts(ptr, bytes as usize));
-            gl.unmap_buffer(glow::PIXEL_PACK_BUFFER);
-            gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            let threshold = self.config.threshold;
+            if !self.detector.submit(ptr, bytes as usize, w as usize, h as usize, threshold) {
+                self.unmap_probe(pbo);
+            }
         }
-        let frame = detect::Frame {
-            data: &self.probe_buf,
-            width: w as usize,
-            height: h as usize,
-            stride: w as usize * 4,
-        };
-        Some(detect::detect(&frame, self.config.threshold))
+        None
+    }
+
+    unsafe fn unmap_probe(&self, pbo: glow::Buffer) {
+        self.gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(pbo));
+        self.gl.unmap_buffer(glow::PIXEL_PACK_BUFFER);
+        self.gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
     }
 
     fn ensure_target(slot: &mut Option<Target>, gl: &glow::Context, w: i32, h: i32) -> Result<()> {
@@ -1140,6 +1149,9 @@ impl Engine {
                 self.gl.delete_sync(fence);
             }
             if let Some((b, _)) = self.probe_pbo.take() {
+                if self.detector.finish() {
+                    self.unmap_probe(b);
+                }
                 self.gl.delete_buffer(b);
             }
         }

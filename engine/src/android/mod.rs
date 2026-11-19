@@ -3,6 +3,7 @@
 mod egl;
 mod engine;
 mod gfx;
+mod probe;
 
 use engine::{Client, Cmd, Config, Handle};
 use jni::objects::{JObject, JString};
