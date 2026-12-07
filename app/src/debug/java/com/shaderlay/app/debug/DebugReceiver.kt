@@ -24,6 +24,8 @@ class DebugReceiver : BroadcastReceiver() {
             "shaderlay.debug.SYSTEM_SCREENSHOT" -> forward(context, OverlayService.ACTION_SYSTEM_SCREENSHOT)
             // `am broadcast` prints the result data, so this reads the engine status over adb.
             "shaderlay.debug.STATUS" -> resultData = NativeEngine.nativeStatus() ?: "{}"
+            // What each way of reading the screen size reports, to check them after a rotation.
+            "shaderlay.debug.SIZES" -> resultData = sizes(context)
             "shaderlay.debug.PRESET" -> Session.selectPreset(intent.getStringExtra("path"))
             "shaderlay.debug.CONFIG" -> intent.getStringExtra("json")?.let {
                 Session.setConfig(AreaConfig.fromJson(JSONObject(it)))
@@ -39,6 +41,22 @@ class DebugReceiver : BroadcastReceiver() {
                 }
             }
         }
+    }
+
+    private fun sizes(context: Context): String {
+        fun describe(c: Context): String {
+            val d = c.getSystemService(android.hardware.display.DisplayManager::class.java)
+                .getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            val m = android.util.DisplayMetrics()
+            @Suppress("DEPRECATION")
+            d.getRealMetrics(m)
+            val max = runCatching {
+                c.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds.let { "${it.width()}x${it.height()}" }
+            }.getOrElse { "n/a" }
+            return "real ${m.widthPixels}x${m.heightPixels} rot ${d.rotation} mode ${d.mode.physicalWidth}x${d.mode.physicalHeight} maxWindow $max"
+        }
+        val overlay = OverlayService.instance?.let { describe(it) } ?: "none"
+        return "app: ${describe(context.applicationContext)} | overlay: $overlay"
     }
 
     private fun forward(context: Context, action: String) {
