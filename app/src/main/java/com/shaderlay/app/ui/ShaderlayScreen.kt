@@ -9,6 +9,12 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -93,8 +99,9 @@ import kotlin.math.roundToInt
 private const val TAB_NOW = "Now"
 private const val TAB_SHADERS = "Shaders"
 private const val TAB_PARAMS = "Parameters"
-private const val TAB_APPS = "Apps"
-private const val TAB_LIBRARY = "Library"
+
+/** Views opened from the logo menu, each with its own page and a way back. */
+internal enum class Page(val title: String) { Apps("Apps"), Library("Library"), About("Shaderlay") }
 
 @Composable
 fun ShaderlayScreen(
@@ -110,6 +117,8 @@ fun ShaderlayScreen(
     val message by messages.collectAsStateWithLifecycle()
     val presets by library.presets.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(TAB_SHADERS) }
+    var page by rememberSaveable { mutableStateOf<Page?>(null) }
+    BackHandler(enabled = page != null) { page = null }
 
     LaunchedEffect(message) {
         if (message != null && !message!!.endsWith("…")) {
@@ -128,26 +137,43 @@ fun ShaderlayScreen(
             val previewMax = (maxHeight.value * if (wide) 0.68f else 0.42f).roundToInt()
             val ready = Session.deviceSupported && (a11y || state.overlayConnected)
             val overview: @Composable (Modifier) -> Unit = { m ->
-                Overview(m, state, presets, a11y, previewMax, !wide, onOpenAccessibility, onOpenAppInfo) { tab = TAB_APPS }
+                Overview(m, state, presets, a11y, previewMax, !wide, onOpenAccessibility, onOpenAppInfo) { page = Page.Apps }
+            }
+            // The tabs, or a page opened from the logo menu in their place.
+            val browser: @Composable (Modifier, List<String>, (@Composable (Modifier) -> Unit)?) -> Unit = { m, tabs, first ->
+                AnimatedContent(
+                    page,
+                    transitionSpec = {
+                        val forward = targetState != null
+                        (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { w -> if (forward) w / 12 else -w / 12 })
+                            .togetherWith(fadeOut(tween(160)))
+                    },
+                    label = "page",
+                    modifier = m,
+                ) { p ->
+                    if (p == null) {
+                        BrowserPane(Modifier.fillMaxSize(), tabs, tab, { tab = it }, state, library, first)
+                    } else {
+                        PageView(p, onBack = { page = null }) {
+                            when (p) {
+                                Page.Apps -> RulesPane(state)
+                                Page.Library -> LibraryPane(library, onImportFolder, messages)
+                                Page.About -> AboutPane()
+                            }
+                        }
+                    }
+                }
             }
             Column(Modifier.padding(horizontal = gutter)) {
-                TopBar(state, ready, compact = small)
+                TopBar(state, ready, compact = small, page = page) { page = it }
                 if (wide) {
                     if (tab == TAB_NOW) tab = TAB_SHADERS
                     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
                         overview(Modifier.weight(0.46f).fillMaxHeight())
-                        BrowserPane(
-                            Modifier.weight(0.54f).fillMaxHeight(),
-                            listOf(TAB_SHADERS, TAB_PARAMS, TAB_APPS, TAB_LIBRARY),
-                            tab, { tab = it }, state, library, onImportFolder, messages, null,
-                        )
+                        browser(Modifier.weight(0.54f).fillMaxHeight(), listOf(TAB_SHADERS, TAB_PARAMS), null)
                     }
                 } else {
-                    BrowserPane(
-                        Modifier.fillMaxSize(),
-                        listOf(TAB_NOW, TAB_SHADERS, TAB_PARAMS, TAB_APPS, TAB_LIBRARY),
-                        tab, { tab = it }, state, library, onImportFolder, messages, overview,
-                    )
+                    browser(Modifier.fillMaxSize(), listOf(TAB_NOW, TAB_SHADERS, TAB_PARAMS), overview)
                 }
             }
         }
@@ -169,15 +195,11 @@ fun ShaderlayScreen(
 // ---- Shell ----
 
 @Composable
-private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean) {
+private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean, page: Page?, onPage: (Page) -> Unit) {
     val context = LocalContext.current
     Row(Modifier.fillMaxWidth().height(if (compact) 60.dp else 68.dp), verticalAlignment = Alignment.CenterVertically) {
-        Mark()
-        if (!compact) {
-            Spacer(Modifier.width(12.dp))
-            Text("Shaderlay", style = Type.section)
-        }
-        Spacer(Modifier.width(if (compact) 6.dp else 20.dp))
+        LogoMenu(showName = !compact, current = page, onPage = onPage)
+        Spacer(Modifier.width(if (compact) 6.dp else 16.dp))
         Box(Modifier.widthIn(max = if (compact) 150.dp else 280.dp)) { ProfileSwitcher(state) }
         Spacer(Modifier.weight(1f))
         PowerToggle(on = state.running, starting = state.starting, enabled = ready && !state.starting, compact = compact) {
@@ -186,22 +208,47 @@ private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean) {
     }
 }
 
-/** The product mark: a small CRT outlined in phosphor, with scanlines inside. */
+/** A view opened from the logo menu: its title, a way back, and its content. */
 @Composable
-private fun Mark() {
-    Canvas(Modifier.size(width = 28.dp, height = 23.dp)) {
-        val stroke = 1.8.dp.toPx()
-        val inset = stroke / 2
-        val screen = Size(size.width - stroke, size.height - stroke)
-        val r = CornerRadius(6.dp.toPx())
-        drawRoundRect(Ink.phosphorDim, Offset(inset, inset), screen, r)
-        val step = 3.dp.toPx()
-        var y = inset + step
-        while (y < size.height - step) {
-            drawRect(Ink.phosphor.copy(alpha = 0.35f), Offset(inset + 3.dp.toPx(), y), Size(screen.width - 6.dp.toPx(), 1f))
-            y += step
+private fun PageView(page: Page, onBack: () -> Unit, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(44.dp).focusRing().clip(Shapes.pill).clickable(onClickLabel = "Back", onClick = onBack),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("←", style = Type.section.copy(color = Ink.nav))
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(page.title, style = Type.title, modifier = Modifier.semantics { heading() })
         }
-        drawRoundRect(Ink.phosphor, Offset(inset, inset), screen, r, style = Stroke(stroke))
+        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+    }
+}
+
+/** The logo's page: the tilt logo, the version, and the launcher icon color. */
+@Composable
+private fun AboutPane() {
+    val context = LocalContext.current
+    val icon by AppIcon.current.collectAsStateWithLifecycle()
+    val version = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+    }
+    Column(
+        Modifier.padding(horizontal = 12.dp).verticalScroll(rememberScrollState()).padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(36.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+            TiltLogo(icon, 112.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("RetroArch shaders over any app", style = Type.body)
+                if (version != null) Text("Version $version", style = Type.small)
+            }
+        }
+        Section("App icon") { AppIconSetting() }
     }
 }
 
@@ -741,8 +788,6 @@ private fun BrowserPane(
     onTab: (String) -> Unit,
     state: SessionState,
     library: ShaderLibrary,
-    onImportFolder: () -> Unit,
-    messages: MutableStateFlow<String?>,
     /** On portrait screens the left column becomes the first tab. */
     overview: (@Composable (Modifier) -> Unit)?,
 ) {
@@ -775,10 +820,8 @@ private fun BrowserPane(
             Crossfade(current, label = "pane") { t ->
                 when (t) {
                     TAB_NOW -> overview?.invoke(Modifier.fillMaxSize())
-                    TAB_SHADERS -> PresetList(state, library)
                     TAB_PARAMS -> ParamList(state)
-                    TAB_APPS -> RulesPane(state)
-                    else -> LibraryPane(library, onImportFolder, messages)
+                    else -> PresetList(state, library)
                 }
             }
         }
@@ -1099,25 +1142,7 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
                 }
             }
         }
-        Section("App icon") { AppIconSetting() }
-        AboutSection()
         Spacer(Modifier.height(12.dp))
-    }
-}
-
-@Composable
-private fun AboutSection() {
-    val context = LocalContext.current
-    val icon by AppIcon.current.collectAsStateWithLifecycle()
-    val version = remember {
-        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
-        TiltLogo(icon, 88.dp)
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text("Shaderlay", style = Type.section)
-            Text(listOfNotNull(version?.let { "Version $it" }, "RetroArch shaders over any app").joinToString(" · "), style = Type.small)
-        }
     }
 }
 

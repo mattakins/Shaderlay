@@ -10,6 +10,14 @@ import android.view.Surface
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -216,6 +224,87 @@ fun IconPicker(selected: IconColor, onSelect: (IconColor) -> Unit) {
             modifier = Modifier.fillMaxWidth(),
         )
     }
+}
+
+/** The app icon at small size: the glass and the "S" in the chosen color, still. */
+@Composable
+fun LogoTile(color: IconColor, size: Dp) {
+    Crossfade(color, label = "tile", modifier = Modifier.size(size)) { c ->
+        Box(Modifier.fillMaxSize().clip(RoundedCornerShape(size * 0.26f))) {
+            Image(painterResource(c.logoBackground), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            Image(painterResource(c.logoForeground), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+        }
+    }
+}
+
+/**
+ * The product's mark and name at the top left. Tapping it opens the app's other places: the
+ * apps it shades, the shader library, and the logo's own page (app icon and version).
+ */
+@Composable
+internal fun LogoMenu(showName: Boolean, current: Page?, onPage: (Page) -> Unit) {
+    val icon by AppIcon.current.collectAsStateWithLifecycle()
+    var open by remember { mutableStateOf(false) }
+    val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
+    Box {
+        Row(
+            Modifier.focusRing().clip(Shapes.pill)
+                .clickable(onClickLabel = "Open menu") { open = true }
+                .height(48.dp).padding(start = 4.dp, end = if (showName) 12.dp else 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LogoTile(icon, 34.dp)
+            if (showName) {
+                Spacer(Modifier.width(10.dp))
+                Text("Shaderlay", style = Type.section)
+            }
+            Spacer(Modifier.width(6.dp))
+            Text("▾", style = Type.small.copy(color = Ink.faint), modifier = Modifier.graphicsLayer { rotationZ = turn })
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = Ink.raised,
+            shape = RoundedCornerShape(18.dp),
+            offset = DpOffset(0.dp, 6.dp),
+            modifier = Modifier.widthIn(min = 260.dp),
+        ) {
+            fun go(p: Page) {
+                open = false
+                onPage(p)
+            }
+            MenuEntry("Apps", "Where Shaderlay shades", current == Page.Apps) { go(Page.Apps) }
+            MenuEntry("Library", "Shader downloads and your folders", current == Page.Library) { go(Page.Library) }
+            // The logo's own item, set apart on a darker step.
+            Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 2.dp).clip(RoundedCornerShape(12.dp)).background(Ink.surface)) {
+                MenuEntry("Shaderlay", "App icon and version", current == Page.About, leading = { LogoTile(icon, 32.dp) }) {
+                    go(Page.About)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MenuEntry(
+    title: String,
+    detail: String,
+    selected: Boolean,
+    leading: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val fg by animateColorAsState(if (selected) Ink.text else Ink.nav, label = "menu")
+    DropdownMenuItem(
+        text = {
+            Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(title, style = Type.bodyMedium.copy(color = fg))
+                Text(detail, style = Type.small)
+            }
+        },
+        leadingIcon = leading,
+        onClick = onClick,
+        modifier = Modifier.semantics { this.selected = selected },
+    )
 }
 
 /** The icon picker bound to the saved choice. */
