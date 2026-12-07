@@ -150,17 +150,21 @@ fn grow_to_known(
         .filter(|&&(kw, kh)| kw * kx <= screen.0 && kh * ky <= screen.1)
         .min_by_key(|&&(kw, kh)| kw * kh)?;
     let (w, h) = (kw * kx, kh * ky);
-    // Emulators center the image; use the screen center when the found area agrees with it.
+    placements(rect, w, h, screen)
+        .find(|grown| grown.contains(&rect))
+        .map(|grown| (grown, (kw, kh)))
+}
+
+/// Where a `w` x `h` game image holding the found `rect` may sit, most likely first: centered
+/// on the screen (most emulators), then around what was found (RetroArch on a portrait screen
+/// draws the image at the top).
+fn placements(rect: Rect, w: i32, h: i32, screen: (i32, i32)) -> impl Iterator<Item = Rect> {
     let cx = rect.x + rect.w / 2;
     let cy = rect.y + rect.h / 2;
     let centered = (cx - screen.0 / 2).abs() <= w / 4 && (cy - screen.1 / 2).abs() <= h / 4;
-    let (x, y) = if centered {
-        ((screen.0 - w) / 2, (screen.1 - h) / 2)
-    } else {
-        (cx - w / 2, cy - h / 2)
-    };
-    let grown = Rect::new(x, y, w, h);
-    grown.contains(&rect).then_some((grown, (kw, kh)))
+    let on_screen = Rect::new((screen.0 - w) / 2, (screen.1 - h) / 2, w, h);
+    let around = Rect::new(cx - w / 2, cy - h / 2, w, h);
+    centered.then_some(on_screen).into_iter().chain(std::iter::once(around))
 }
 
 /// A fractional scale along one axis (7.5x when an emulator fits 144 lines to a 1080-line
@@ -233,17 +237,9 @@ fn fit_to_known(rect: Rect, s: (f64, f64), native: (i32, i32), screen: (i32, i32
         .min_by_key(|&&(kw, kh)| kw * kh)?;
     let w = ((kw as f64 * s.0).round() as i32).min(screen.0);
     let h = ((kh as f64 * s.1).round() as i32).min(screen.1);
-    let cx = rect.x + rect.w / 2;
-    let cy = rect.y + rect.h / 2;
-    let centered = (cx - screen.0 / 2).abs() <= w / 4 && (cy - screen.1 / 2).abs() <= h / 4;
-    let (x, y) = if centered {
-        ((screen.0 - w) / 2, (screen.1 - h) / 2)
-    } else {
-        (cx - w / 2, cy - h / 2)
-    };
-    let fitted = Rect::new(x, y, w, h);
-    let loose = Rect::new(x - 2, y - 2, w + 4, h + 4);
-    loose.contains(&rect).then_some((fitted, (kw, kh)))
+    placements(rect, w, h, screen)
+        .find(|f| Rect::new(f.x - 2, f.y - 2, f.w + 4, f.h + 4).contains(&rect))
+        .map(|fitted| (fitted, (kw, kh)))
 }
 
 #[inline]
@@ -543,6 +539,25 @@ mod tests {
     }
 
     #[test]
+    fn gbc_at_top_of_portrait_screen() {
+        // RetroArch on a 1080x1240 portrait screen: 160x144 at 6.75x, drawn at the top.
+        let (w, h, sh) = (1080, 972, 1240);
+        let (game, rect) = fractional(w, h, 160, 144, 6.75, (0, 0, 160, 144));
+        assert_eq!(rect, Rect::new(0, 0, w as i32, h as i32));
+        let mut buf = game;
+        buf.resize(w * sh * 4, 0);
+        let f = Frame {
+            data: &buf,
+            width: w,
+            height: sh,
+            stride: w * 4,
+        };
+        let d = detect(&f, 16).unwrap();
+        assert_eq!(d.native, Some((160, 144)));
+        assert_eq!(d.rect, rect);
+    }
+
+    #[test]
     fn dark_scene_at_fractional_scale_finds_whole_screen() {
         // Only a band of text in the middle is lit, like a title card on black.
         let (buf, rect) = fractional(1920, 1080, 160, 144, 7.5, (24, 48, 136, 96));
@@ -557,18 +572,26 @@ mod tests {
         assert_eq!(d.rect, rect);
     }
 
-    /// `DETECT_RGBA=frame.rgba cargo test --lib detect_file -- --ignored --nocapture` runs
-    /// detection on a raw 1920x1080 RGBA capture and prints what each step found.
+    /// `DETECT_RGBA=frame.rgba DETECT_SIZE=1080x1240 cargo test --lib detect_file -- --ignored
+    /// --nocapture` runs detection on a raw RGBA capture (1920x1080 unless DETECT_SIZE says
+    /// otherwise) and prints what each step found.
     #[test]
     #[ignore]
     fn detect_file() {
         let Ok(path) = std::env::var("DETECT_RGBA") else { return };
+        let (width, height) = std::env::var("DETECT_SIZE")
+            .ok()
+            .and_then(|s| {
+                let (w, h) = s.split_once('x')?;
+                Some((w.parse().ok()?, h.parse().ok()?))
+            })
+            .unwrap_or((1920, 1080));
         let buf = std::fs::read(path).unwrap();
         let f = Frame {
             data: &buf,
-            width: 1920,
-            height: 1080,
-            stride: 1920 * 4,
+            width,
+            height,
+            stride: width * 4,
         };
         let found = content_rect(&f, 16).unwrap();
         let (tx, ty) = transitions(&f, found);
