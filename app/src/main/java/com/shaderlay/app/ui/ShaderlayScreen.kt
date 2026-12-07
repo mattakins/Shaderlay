@@ -469,11 +469,12 @@ private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: I
     }
 }
 
-/** "7×" for a whole-number scale, "7.5×" otherwise. */
+/** "7×" for a whole-number scale, "7.5×" or "6.75×" otherwise. */
 private fun scaleText(onScreen: Int, original: Int): String {
     if (original <= 0) return "—"
     val k = onScreen.toFloat() / original
-    return if (abs(k - k.roundToInt()) < 0.05f) "${k.roundToInt()}×" else String.format(Locale.US, "%.1f×", k)
+    if (abs(k - k.roundToInt()) < 0.02f) return "${k.roundToInt()}×"
+    return String.format(Locale.US, "%.2f", k).trimEnd('0').trimEnd('.') + "×"
 }
 
 /** What the engine found on screen: the game's size, its original size and the scale between. */
@@ -501,16 +502,36 @@ private fun GameFacts(state: SessionState, stacked: Boolean) {
             Crossfade(value, label = label) { Text(it, style = Type.stat.copy(color = if (it == "—") Ink.faint else Ink.text), maxLines = 1) }
         }
     }
+    /** Label and value on one line, for columns too narrow to put three values side by side. */
+    @Composable
+    fun FactLine(label: String, value: String) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = Type.small, modifier = Modifier.weight(1f))
+            Crossfade(value, label = label) { Text(it, style = Type.stat.copy(color = if (it == "—") Ink.faint else Ink.text), maxLines = 1) }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(if (stacked) 14.dp else 8.dp)) {
         if (stacked) {
             Fact(Modifier, "Game on screen", game)
             Fact(Modifier, "Original", original)
             Fact(Modifier, "Scale", scale)
         } else {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Fact(Modifier.weight(1.2f), "Game on screen", game)
-                Fact(Modifier.weight(1.2f), "Original", original)
-                Fact(Modifier.weight(0.8f), "Scale", scale)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                // Three sizes like "1200 × 1080" side by side need about 360dp; below that
+                // they were cut to "1200 ×" (a landscape Retroid Pocket Classic).
+                if (maxWidth >= 360.dp) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Fact(Modifier.weight(1.2f), "Game on screen", game)
+                        Fact(Modifier.weight(1.2f), "Original", original)
+                        Fact(Modifier.weight(0.8f), "Scale", scale)
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FactLine("Game on screen", game)
+                        FactLine("Original", original)
+                        FactLine("Scale", scale)
+                    }
+                }
             }
         }
         val note = when {
