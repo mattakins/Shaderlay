@@ -70,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shaderlay.app.core.AppIcon
 import com.shaderlay.app.core.AreaConfig
 import com.shaderlay.app.core.NeutralMode
 import com.shaderlay.app.core.ProfileStore
@@ -328,6 +329,12 @@ private fun Overview(
 
 @Composable
 private fun SetupSection(visible: Boolean, onOpenAccessibility: () -> Unit, onOpenAppInfo: () -> Unit) {
+    AnimatedVisibility(visible, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        val icon by AppIcon.current.collectAsStateWithLifecycle()
+        Section(null) {
+            TiltLogo(icon, 132.dp)
+        }
+    }
     AnimatedVisibility(visible, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
         Section("Turn on Shaderlay in Accessibility") {
             Text(
@@ -1092,7 +1099,25 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
                 }
             }
         }
+        Section("App icon") { AppIconSetting() }
+        AboutSection()
         Spacer(Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun AboutSection() {
+    val context = LocalContext.current
+    val icon by AppIcon.current.collectAsStateWithLifecycle()
+    val version = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(18.dp), verticalAlignment = Alignment.CenterVertically) {
+        TiltLogo(icon, 88.dp)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text("Shaderlay", style = Type.section)
+            Text(listOfNotNull(version?.let { "Version $it" }, "RetroArch shaders over any app").joinToString(" · "), style = Type.small)
+        }
     }
 }
 

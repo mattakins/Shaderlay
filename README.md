@@ -1,4 +1,4 @@
-# Shaderlay
+<h1 align="center"><img src="docs/images/wordmark.png" alt="Shaderlay" width="420"></h1>
 
 RetroArch slang shaders over any app on Android: CRT, LCD and scanline effects on top of standalone emulators and Android games.
 
