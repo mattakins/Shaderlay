@@ -11,6 +11,7 @@ use ndk::native_window::NativeWindow;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -23,6 +24,17 @@ use crate::layout::{output_rect, OutputMode, Rect};
 
 /// Lines in the estimated original image when the real one can't be measured.
 const ESTIMATE_LINES: i32 = 270;
+
+/// How many frames a probe readback is spread over.
+const PROBE_STRIPS: i32 = 8;
+
+/// A probe copy being read back: the fence for its draw (until done) and the next row.
+struct ProbeRead {
+    drawn: Option<glow::Fence>,
+    w: i32,
+    h: i32,
+    row: i32,
+}
 
 /// Settings sent from the app as JSON.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -75,6 +87,74 @@ pub struct Status {
     pub paused: bool,
     /// The preset being compiled, while a compile is running.
     pub compiling: Option<String>,
+    /// Frame timing over the last full second.
+    pub timing: Timing,
+}
+
+/// Frame timing over one second, for finding where frames are lost.
+#[derive(Debug, Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Timing {
+    /// Frames the screen capture delivered.
+    pub captured: u32,
+    /// Frames drawn to the overlay.
+    pub drawn: u32,
+    /// Drawn frames whose GPU work was still running when the next frame started.
+    pub gpu_behind: u32,
+    /// CPU time to record a frame, before the swap: average and worst.
+    pub cpu_ms: f32,
+    pub cpu_ms_max: f32,
+    /// Worst time spent in the buffer swap.
+    pub swap_ms_max: f32,
+    /// From the frame entering the capture to our frame being queued: average and worst.
+    pub latency_ms: f32,
+    pub latency_ms_max: f32,
+    /// Longest wait between two drawn frames.
+    pub gap_ms_max: f32,
+    /// Game-area probes started, and the worst time one frame spent on probing.
+    pub probes: u32,
+    pub probe_ms_max: f32,
+    /// Worst time to start a probe's readback, and to map a finished one.
+    pub probe_read_ms_max: f32,
+    pub probe_map_ms_max: f32,
+}
+
+/// Running sums behind [`Timing`].
+#[derive(Default)]
+struct TimingSums {
+    drawn: u32,
+    gpu_behind: u32,
+    cpu_ms: f32,
+    cpu_ms_max: f32,
+    swap_ms_max: f32,
+    latency_ms: f32,
+    latency_ms_max: f32,
+    gap_ms_max: f32,
+    probes: u32,
+    probe_ms_max: f32,
+    probe_read_ms_max: f32,
+    probe_map_ms_max: f32,
+}
+
+impl TimingSums {
+    fn finish(&self, captured: u32) -> Timing {
+        let n = self.drawn.max(1) as f32;
+        Timing {
+            captured,
+            drawn: self.drawn,
+            gpu_behind: self.gpu_behind,
+            cpu_ms: self.cpu_ms / n,
+            cpu_ms_max: self.cpu_ms_max,
+            swap_ms_max: self.swap_ms_max,
+            latency_ms: self.latency_ms / n,
+            latency_ms_max: self.latency_ms_max,
+            gap_ms_max: self.gap_ms_max,
+            probes: self.probes,
+            probe_ms_max: self.probe_ms_max,
+            probe_read_ms_max: self.probe_read_ms_max,
+            probe_map_ms_max: self.probe_map_ms_max,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -256,6 +336,8 @@ struct Engine {
     native_estimated: bool,
     /// A probe readback in flight: its fence and size.
     pending_probe: Option<(glow::Fence, i32, i32)>,
+    /// A probe copy being read back strip by strip.
+    probe_read: Option<ProbeRead>,
     config: Config,
     stabilizer: Stabilizer,
     frame_count: usize,
@@ -276,6 +358,12 @@ struct Engine {
     has_frame: bool,
     sensors: Arc<Mutex<Sensors>>,
     last_frame: Instant,
+    /// Frames delivered by the capture since the last timing window, counted on its thread.
+    captured: Arc<AtomicU32>,
+    timing: TimingSums,
+    /// Signals when the last drawn frame's GPU work is done.
+    frame_fence: Option<glow::Fence>,
+    last_drawn: Option<Instant>,
 }
 
 impl Engine {
@@ -317,6 +405,7 @@ impl Engine {
             probe_pbo: None,
             native_estimated: false,
             pending_probe: None,
+            probe_read: None,
             config: Config::default(),
             stabilizer: Stabilizer::default(),
             frame_count: 0,
@@ -334,6 +423,10 @@ impl Engine {
             has_frame: false,
             sensors,
             last_frame: Instant::now(),
+            captured: Arc::new(AtomicU32::new(0)),
+            timing: TimingSums::default(),
+            frame_fence: None,
+            last_drawn: None,
         })
     }
 
@@ -609,8 +702,10 @@ impl Engine {
         let mut reader = ImageReader::new_with_usage(w, h, ImageFormat::RGBA_8888, usage, 4)
             .context("AImageReader_newWithUsage")?;
         let tx = self.tx.clone();
+        let captured = Arc::clone(&self.captured);
         reader
             .set_image_listener(Box::new(move |_| {
+                captured.fetch_add(1, Ordering::Relaxed);
                 let _ = tx.send(Cmd::FrameAvailable);
             }))
             .context("set_image_listener")?;
@@ -834,11 +929,19 @@ impl Engine {
                         log::info!("game area {:?}", self.stabilizer.current());
                     }
                 }
-                if now >= self.next_probe && !held && self.pending_probe.is_none() && self.detector.idle() {
+                // A probe copy drawn on an earlier frame: read it back once the GPU has drawn it.
+                let t = Instant::now();
+                if self.read_probe()? {
+                    let ms = t.elapsed().as_secs_f32() * 1000.0;
+                    self.timing.probe_read_ms_max = self.timing.probe_read_ms_max.max(ms);
+                }
+                let idle = self.probe_read.is_none() && self.pending_probe.is_none();
+                if now >= self.next_probe && !held && idle && self.detector.idle() {
                     // Look often until the game is found, then twice a second.
                     let settling = now < self.settle_until || self.stabilizer.current().is_none();
                     self.next_probe = now + Duration::from_millis(if settling { 150 } else { 500 });
-                    self.start_probe()?;
+                    self.draw_probe()?;
+                    self.timing.probes += 1;
                 }
                 self.stabilizer.current()
             }
@@ -867,10 +970,10 @@ impl Engine {
         (rect, (native.0.clamp(1, 4096), native.1.clamp(1, 4096)))
     }
 
-    /// Read the full capture back and look for the game's image.
-    /// Copy the capture into a pixel buffer without waiting for the GPU. A synchronous
-    /// readback of the whole screen stalled the GPU and stuttered every app twice a second.
-    fn start_probe(&mut self) -> Result<()> {
+    /// Copy the full capture into the probe target, to look for the game's image. The
+    /// readback waits for a later frame: started right after this draw, it made the
+    /// driver finish all queued GPU work first and stalled a frame for 15-20 ms.
+    fn draw_probe(&mut self) -> Result<()> {
         let cap = self.capture.as_ref().unwrap();
         let (w, h, tex) = (cap.w, cap.h, cap.tex.unwrap());
         if self.probe.as_ref().map(|p| (p.w, p.h)) != Some((w, h)) {
@@ -879,7 +982,43 @@ impl Engine {
             }
             self.probe = Some(unsafe { Target::new(&self.gl, w, h)? });
         }
+        unsafe {
+            let gl = &self.gl;
+            // A negative height draws the capture upside down, so the readback (which
+            // starts at the bottom row) comes out top-down without a CPU flip.
+            self.gfx.crop(gl, tex, [0.0, 1.0, 1.0, -1.0], self.probe.as_ref().unwrap());
+            let fence = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).map_err(|e| anyhow!(e))?;
+            self.probe_read = Some(ProbeRead { drawn: Some(fence), w, h, row: 0 });
+        }
+        Ok(())
+    }
+
+    /// Once the probe copy is drawn, read the next strip of it into a pixel buffer, and fence
+    /// the buffer after the last strip. The driver copies a readback on the CPU, so the whole
+    /// screen at once (5 MB) took 13-22 ms and cost a frame; a strip per frame stays small.
+    /// Returns whether a strip was read.
+    fn read_probe(&mut self) -> Result<bool> {
+        let Some(mut read) = self.probe_read.take() else {
+            return Ok(false);
+        };
+        let (w, h) = (read.w, read.h);
+        if let Some(fence) = read.drawn {
+            unsafe {
+                let state = self.gl.client_wait_sync(fence, 0, 0);
+                if state != glow::ALREADY_SIGNALED && state != glow::CONDITION_SATISFIED {
+                    self.probe_read = Some(read);
+                    return Ok(false);
+                }
+                self.gl.delete_sync(fence);
+            }
+            read.drawn = None;
+        }
+        if self.probe.as_ref().map(|p| (p.w, p.h)) != Some((w, h)) {
+            return Ok(false);
+        }
         let bytes = w * h * 4;
+        let rows = (h + PROBE_STRIPS - 1) / PROBE_STRIPS;
+        let (y, n) = (read.row, rows.min(h - read.row));
         unsafe {
             let gl = &self.gl;
             let pbo = match self.probe_pbo {
@@ -897,19 +1036,23 @@ impl Engine {
                 }
             };
             let probe = self.probe.as_ref().unwrap();
-            // A negative height draws the capture upside down, so the readback (which
-            // starts at the bottom row) comes out top-down without a CPU flip.
-            self.gfx.crop(gl, tex, [0.0, 1.0, 1.0, -1.0], probe);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(probe.fbo));
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(pbo));
             gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
-            gl.read_pixels(0, 0, w, h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::BufferOffset(0));
+            // Rows land at the same offset a full readback would put them.
+            let offset = (y * w * 4) as u32;
+            gl.read_pixels(0, y, w, n, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::BufferOffset(offset));
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
             gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None);
-            let fence = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).map_err(|e| anyhow!(e))?;
-            self.pending_probe = Some((fence, w, h));
+            if y + n >= h {
+                let fence = gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).map_err(|e| anyhow!(e))?;
+                self.pending_probe = Some((fence, w, h));
+            } else {
+                read.row = y + n;
+                self.probe_read = Some(read);
+            }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Advance the probe without waiting: hand a finished readback to the detection thread,
@@ -932,9 +1075,12 @@ impl Engine {
             }
             gl.delete_sync(fence);
             self.pending_probe = None;
+            let t = Instant::now();
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, Some(pbo));
             let ptr = gl.map_buffer_range(glow::PIXEL_PACK_BUFFER, 0, bytes, glow::MAP_READ_BIT);
             gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            let ms = t.elapsed().as_secs_f32() * 1000.0;
+            self.timing.probe_map_ms_max = self.timing.probe_map_ms_max.max(ms);
             if ptr.is_null() {
                 return None;
             }
@@ -977,7 +1123,19 @@ impl Engine {
         };
 
         self.egl.make_current(Some(surface))?;
+        if let Some(fence) = self.frame_fence.take() {
+            // Non-blocking: only asks whether the last frame's GPU work has finished.
+            unsafe {
+                if self.gl.client_wait_sync(fence, 0, 0) == glow::TIMEOUT_EXPIRED {
+                    self.timing.gpu_behind += 1;
+                }
+                self.gl.delete_sync(fence);
+            }
+        }
+        let probe_start = Instant::now();
         let (area, native) = self.game_area()?;
+        let probe_ms = probe_start.elapsed().as_secs_f32() * 1000.0;
+        self.timing.probe_ms_max = self.timing.probe_ms_max.max(probe_ms);
         let (nw, nh) = (native.0.max(1), native.1.max(1));
 
         // Capture and overlay can differ in size (e.g. mid-rotation); map between them.
@@ -1059,17 +1217,37 @@ impl Engine {
                 self.config.smooth_output,
             );
         }
+        let cpu_ms = started.elapsed().as_secs_f32() * 1000.0;
+        let swap_start = Instant::now();
         self.egl.swap(surface)?;
+        let swap_ms = swap_start.elapsed().as_secs_f32() * 1000.0;
+        self.frame_fence = unsafe { self.gl.fence_sync(glow::SYNC_GPU_COMMANDS_COMPLETE, 0).ok() };
         // Time from the frame being composed into the capture to our frame being queued.
         let capture_ms = self
             .capture_ts
             .map(|ts| (monotonic_ns() - ts) as f32 / 1e6)
             .unwrap_or(0.0);
 
+        let now = Instant::now();
+        let t = &mut self.timing;
+        t.drawn += 1;
+        t.cpu_ms += cpu_ms;
+        t.cpu_ms_max = t.cpu_ms_max.max(cpu_ms);
+        t.swap_ms_max = t.swap_ms_max.max(swap_ms);
+        t.latency_ms += capture_ms;
+        t.latency_ms_max = t.latency_ms_max.max(capture_ms);
+        if let Some(prev) = self.last_drawn {
+            t.gap_ms_max = t.gap_ms_max.max(now.duration_since(prev).as_secs_f32() * 1000.0);
+        }
+        self.last_drawn = Some(now);
+
         let (t0, n, fps) = &mut self.fps_window;
         *n += 1;
         if t0.elapsed() >= Duration::from_secs(1) {
             *fps = *n as f32 / t0.elapsed().as_secs_f32();
+            let timing = self.timing.finish(self.captured.swap(0, Ordering::Relaxed));
+            self.timing = TimingSums::default();
+            self.status.lock().unwrap().timing = timing;
             self.stats_logged += 1;
             if self.stats_logged % 5 == 0 {
                 log::info!(
@@ -1145,6 +1323,12 @@ impl Engine {
                 t.delete(&self.gl);
             }
             self.gfx.delete(&self.gl);
+            if let Some(fence) = self.frame_fence.take() {
+                self.gl.delete_sync(fence);
+            }
+            if let Some(fence) = self.probe_read.take().and_then(|r| r.drawn) {
+                self.gl.delete_sync(fence);
+            }
             if let Some((fence, _, _)) = self.pending_probe.take() {
                 self.gl.delete_sync(fence);
             }

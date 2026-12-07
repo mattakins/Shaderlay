@@ -15,6 +15,7 @@
             <intent-filter>
                 <action android:name="shaderlay.debug.SNAPSHOT" />
                 <action android:name="shaderlay.debug.SYSTEM_SCREENSHOT" />
+                <action android:name="shaderlay.debug.STATUS" />
                 <action android:name="shaderlay.debug.PRESET" />
                 <action android:name="shaderlay.debug.CONFIG" />
                 <action android:name="shaderlay.debug.DOWNLOAD" />

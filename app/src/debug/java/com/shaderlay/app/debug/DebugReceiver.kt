@@ -6,6 +6,7 @@ import android.content.Intent
 import android.util.Log
 import com.shaderlay.app.ShaderlayApp
 import com.shaderlay.app.core.AreaConfig
+import com.shaderlay.app.engine.NativeEngine
 import com.shaderlay.app.shaders.ShaderLibrary
 import kotlinx.coroutines.launch
 import com.shaderlay.app.core.Session
@@ -21,6 +22,8 @@ class DebugReceiver : BroadcastReceiver() {
         when (intent.action) {
             "shaderlay.debug.SNAPSHOT" -> forward(context, OverlayService.ACTION_SNAPSHOT)
             "shaderlay.debug.SYSTEM_SCREENSHOT" -> forward(context, OverlayService.ACTION_SYSTEM_SCREENSHOT)
+            // `am broadcast` prints the result data, so this reads the engine status over adb.
+            "shaderlay.debug.STATUS" -> resultData = NativeEngine.nativeStatus() ?: "{}"
             "shaderlay.debug.PRESET" -> Session.selectPreset(intent.getStringExtra("path"))
             "shaderlay.debug.CONFIG" -> intent.getStringExtra("json")?.let {
                 Session.setConfig(AreaConfig.fromJson(JSONObject(it)))
