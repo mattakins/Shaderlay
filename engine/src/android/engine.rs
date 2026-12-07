@@ -656,17 +656,17 @@ impl Engine {
             );
         }
 
-        // A whole-number scale when it nearly fills the view, so pixels stay even; otherwise
-        // scale to fit, so the preview uses all the room it's given.
-        let dst = output_rect(OutputMode::Integer, pw, ph, Rect::default(), (sw, sh));
-        let dst = if dst.w > pw || dst.h > ph || (dst.w * 10 < pw * 9 && dst.h * 10 < ph * 9) {
-            output_rect(OutputMode::Fit, pw, ph, Rect::new(0, 0, sw, sh), (sw, sh))
-        } else {
-            dst
-        };
+        // The preview fills the room it's given. Shaders draw their grids and scanlines per
+        // input pixel, so they're shaded at the largest whole-number scale (pixels stay even;
+        // at a fractional one an LCD grid turns into rainbow moiré), then smoothly scaled the
+        // last step to fill the view.
+        let dst = output_rect(OutputMode::Fit, pw, ph, Rect::new(0, 0, sw, sh), (sw, sh));
+        let whole = output_rect(OutputMode::Integer, pw, ph, Rect::default(), (sw, sh));
+        let shade = if whole.w >= sw * 2 && whole.w <= dst.w && whole.h <= dst.h { whole } else { dst };
+        let smooth = (shade.w, shade.h) != (dst.w, dst.h);
 
         let shown = if let Some(chain) = self.chain.as_mut() {
-            Self::ensure_target(&mut self.preview_shaded, &self.gl, dst.w.max(1), dst.h.max(1))?;
+            Self::ensure_target(&mut self.preview_shaded, &self.gl, shade.w.max(1), shade.h.max(1))?;
             let shaded = self.preview_shaded.as_ref().unwrap();
             let src = self.preview_src.as_ref().unwrap();
             let input = GLImage {
@@ -699,7 +699,9 @@ impl Engine {
             self.preview_src.as_ref().unwrap().tex
         };
         unsafe {
-            self.gfx.composite(&self.gl, Some(shown), (pw, ph), dst, [0.0, 0.0, 0.0, 1.0], false);
+            // Unshaded, the test scene is scaled straight to fit, kept sharp.
+            let smooth = smooth && self.chain.is_some();
+            self.gfx.composite(&self.gl, Some(shown), (pw, ph), dst, [0.0, 0.0, 0.0, 1.0], smooth);
         }
         self.egl.swap(surface)
     }

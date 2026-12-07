@@ -237,12 +237,25 @@ fun LogoTile(color: IconColor, size: Dp) {
     }
 }
 
+/** The "S" on its own, without the glass, in the chosen color. Cropped art, so nothing overflows. */
+@Composable
+private fun LogoMark(color: IconColor) {
+    Crossfade(color, label = "mark") { c ->
+        Image(
+            painterResource(c.logoMark),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.height(38.dp),
+        )
+    }
+}
+
 /**
  * The product's mark and name at the top left. Tapping it opens the app's other places: the
  * apps it shades, the shader library, and the logo's own page (app icon and version).
  */
 @Composable
-internal fun LogoMenu(showName: Boolean, current: Page?, onPage: (Page) -> Unit) {
+internal fun LogoMenu(showName: Boolean, current: Page?, showTilt: Boolean, onPage: (Page) -> Unit) {
     val icon by AppIcon.current.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
     val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
@@ -250,12 +263,12 @@ internal fun LogoMenu(showName: Boolean, current: Page?, onPage: (Page) -> Unit)
         Row(
             Modifier.focusRing().clip(Shapes.pill)
                 .clickable(onClickLabel = "Open menu") { open = true }
-                .height(48.dp).padding(start = 4.dp, end = if (showName) 12.dp else 8.dp),
+                .height(52.dp).padding(start = 2.dp, end = if (showName) 12.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LogoTile(icon, 34.dp)
+            LogoMark(icon)
             if (showName) {
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
                 Text("Shaderlay", style = Type.section)
             }
             Spacer(Modifier.width(6.dp))
@@ -274,6 +287,11 @@ internal fun LogoMenu(showName: Boolean, current: Page?, onPage: (Page) -> Unit)
                 onPage(p)
             }
             MenuEntry("Apps", "Where Shaderlay shades", current == Page.Apps) { go(Page.Apps) }
+            MenuEntry("Placement", "Where the shaded image sits", current == Page.Placement) { go(Page.Placement) }
+            if (showTilt) {
+                MenuEntry("Tilt", "How this shader follows the device", current == Page.Tilt) { go(Page.Tilt) }
+            }
+            MenuEntry("Screenshots", "Save the shaded image", current == Page.Screenshots) { go(Page.Screenshots) }
             MenuEntry("Library", "Shader downloads and your folders", current == Page.Library) { go(Page.Library) }
             // The logo's own item, set apart on a darker step.
             Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 2.dp).clip(RoundedCornerShape(12.dp)).background(Ink.surface)) {

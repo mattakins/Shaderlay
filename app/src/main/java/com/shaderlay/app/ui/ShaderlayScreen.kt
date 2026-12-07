@@ -8,6 +8,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -101,7 +103,14 @@ private const val TAB_SHADERS = "Shaders"
 private const val TAB_PARAMS = "Parameters"
 
 /** Views opened from the logo menu, each with its own page and a way back. */
-internal enum class Page(val title: String) { Apps("Apps"), Library("Library"), About("Shaderlay") }
+internal enum class Page(val title: String) {
+    Apps("Apps"),
+    Placement("Placement"),
+    Tilt("Tilt"),
+    Screenshots("Screenshots"),
+    Library("Library"),
+    About("Shaderlay"),
+}
 
 @Composable
 fun ShaderlayScreen(
@@ -134,11 +143,13 @@ fun ShaderlayScreen(
             val wide = maxWidth >= 600.dp && maxWidth >= maxHeight
             val small = maxWidth < 480.dp
             val gutter = if (wide) 28.dp else 18.dp
-            val previewMax = (maxHeight.value * if (wide) 0.68f else 0.42f).roundToInt()
+            val previewMax = (maxHeight.value * if (wide) 0.8f else 0.6f).roundToInt()
             val ready = Session.deviceSupported && (a11y || state.overlayConnected)
             val overview: @Composable (Modifier) -> Unit = { m ->
-                Overview(m, state, presets, a11y, previewMax, !wide, onOpenAccessibility, onOpenAppInfo) { page = Page.Apps }
+                Overview(m, state, presets, a11y, previewMax, onOpenAccessibility, onOpenAppInfo)
             }
+            // A tilt page left open after switching to a shader without tilt has nothing to show.
+            if (page == Page.Tilt && !state.editingUsesSensors) page = null
             // The tabs, or a page opened from the logo menu in their place.
             val browser: @Composable (Modifier, List<String>, (@Composable (Modifier) -> Unit)?) -> Unit = { m, tabs, first ->
                 AnimatedContent(
@@ -157,6 +168,9 @@ fun ShaderlayScreen(
                         PageView(p, onBack = { page = null }) {
                             when (p) {
                                 Page.Apps -> RulesPane(state)
+                                Page.Placement -> SettingsPage { PlacementSection(state) }
+                                Page.Tilt -> SettingsPage { TiltSection(state) }
+                                Page.Screenshots -> SettingsPage { ScreenshotSection(state) }
                                 Page.Library -> LibraryPane(library, onImportFolder, messages)
                                 Page.About -> AboutPane()
                             }
@@ -168,9 +182,17 @@ fun ShaderlayScreen(
                 TopBar(state, ready, compact = small, page = page) { page = it }
                 if (wide) {
                     if (tab == TAB_NOW) tab = TAB_SHADERS
-                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
-                        overview(Modifier.weight(0.46f).fillMaxHeight())
-                        browser(Modifier.weight(0.54f).fillMaxHeight(), listOf(TAB_SHADERS, TAB_PARAMS), null)
+                    // A menu page is a view of its own and takes the whole width.
+                    Crossfade(page != null, label = "wide") { paged ->
+                        if (paged) {
+                            browser(Modifier.fillMaxSize(), listOf(TAB_SHADERS, TAB_PARAMS), null)
+                        } else {
+                            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                                // The preview gets the larger share: it's what the screen is for.
+                                overview(Modifier.weight(0.56f).fillMaxHeight())
+                                browser(Modifier.weight(0.44f).fillMaxHeight(), listOf(TAB_SHADERS, TAB_PARAMS), null)
+                            }
+                        }
                     }
                 } else {
                     browser(Modifier.fillMaxSize(), listOf(TAB_NOW, TAB_SHADERS, TAB_PARAMS), overview)
@@ -198,7 +220,7 @@ fun ShaderlayScreen(
 private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean, page: Page?, onPage: (Page) -> Unit) {
     val context = LocalContext.current
     Row(Modifier.fillMaxWidth().height(if (compact) 60.dp else 68.dp), verticalAlignment = Alignment.CenterVertically) {
-        LogoMenu(showName = !compact, current = page, onPage = onPage)
+        LogoMenu(showName = !compact, current = page, showTilt = state.editingUsesSensors, onPage = onPage)
         Spacer(Modifier.width(if (compact) 6.dp else 16.dp))
         Box(Modifier.widthIn(max = if (compact) 150.dp else 280.dp)) { ProfileSwitcher(state) }
         Spacer(Modifier.weight(1f))
@@ -225,8 +247,21 @@ private fun PageView(page: Page, onBack: () -> Unit, content: @Composable () -> 
             Spacer(Modifier.width(6.dp))
             Text(page.title, style = Type.title, modifier = Modifier.semantics { heading() })
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+        // Full width on wide screens, but kept to a readable measure.
+        Box(Modifier.weight(1f).widthIn(max = 640.dp).fillMaxWidth()) { content() }
     }
+}
+
+/** The scrolling body of a settings page opened from the logo menu. */
+@Composable
+private fun SettingsPage(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        // A readable measure on wide screens, where the page has the whole width.
+        Modifier.widthIn(max = 560.dp).padding(horizontal = 12.dp).verticalScroll(rememberScrollState())
+            .padding(top = 4.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(28.dp),
+        content = content,
+    )
 }
 
 /** The logo's page: the tilt logo, the version, and the launcher icon color. */
@@ -290,6 +325,17 @@ private fun ProfileSwitcher(state: SessionState) {
                     onClick = { open = false; Session.createAppProfile(last) },
                 )
             }
+            if (state.editingKey != ProfileStore.DEFAULT) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "Delete settings for ${label(state.editingKey)}",
+                            style = Type.body.copy(color = Ink.negative),
+                        )
+                    },
+                    onClick = { open = false; Session.deleteAppProfile(state.editingKey) },
+                )
+            }
         }
     }
 }
@@ -347,10 +393,8 @@ private fun Overview(
     presets: List<Preset>,
     a11y: Boolean,
     previewMax: Int,
-    stacked: Boolean,
     onOpenAccessibility: () -> Unit,
     onOpenAppInfo: () -> Unit,
-    onRules: () -> Unit,
 ) {
     Column(
         modifier.verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 28.dp),
@@ -366,11 +410,7 @@ private fun Overview(
             }
         }
         SetupSection(Session.deviceSupported && !a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
-        NowShading(state, presets, previewMax, stacked)
-        RulesSummary(state, onRules)
-        AppProfileSection(state)
-        PlacementSection(state.profile.config)
-        ScreenshotSection(state)
+        NowShading(state, presets, previewMax)
     }
 }
 
@@ -412,37 +452,45 @@ private fun prettyCategory(p: Preset): String {
 }
 
 /**
- * Shown while a shader compiles. Compiling has no measurable progress, so the bar sweeps;
- * the line under it says how much work it is and how long it's taken.
+ * Laid over the preview while a shader compiles: the preview dims and a bar in the icon's color
+ * sweeps across it. It sits on top rather than taking space, so nothing around it moves.
+ * Compiling has no measurable progress, so the bar sweeps; the line under it says how much work
+ * it is and how long it's taken.
  */
 @Composable
-private fun CompileBar(state: SessionState) {
-    AnimatedVisibility(
-        state.loadingPreset,
-        enter = expandVertically() + fadeIn(),
-        exit = shrinkVertically() + fadeOut(),
-    ) {
-        var seconds by remember(state.compileStartedAt) { mutableIntStateOf(0) }
-        LaunchedEffect(state.compileStartedAt) {
-            while (true) {
-                seconds = ((android.os.SystemClock.elapsedRealtime() - state.compileStartedAt) / 1000).toInt()
-                delay(250)
-            }
+private fun CompileOverlay(state: SessionState) {
+    val icon by AppIcon.current.collectAsStateWithLifecycle()
+    val shown by animateFloatAsState(if (state.loadingPreset) 1f else 0f, tween(260), label = "compiling")
+    if (shown == 0f) return
+    var seconds by remember(state.compileStartedAt) { mutableIntStateOf(0) }
+    LaunchedEffect(state.compileStartedAt, state.loadingPreset) {
+        while (state.loadingPreset) {
+            seconds = ((android.os.SystemClock.elapsedRealtime() - state.compileStartedAt) / 1000).toInt()
+            delay(250)
         }
-        val sweep = androidx.compose.animation.core.rememberInfiniteTransition(label = "compile")
-        val x by sweep.animateFloat(
-            initialValue = -0.35f,
-            targetValue = 1f,
-            animationSpec = androidx.compose.animation.core.infiniteRepeatable<Float>(
-                tween(1100, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            ),
-            label = "x",
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)) {
-            Canvas(Modifier.fillMaxWidth().height(4.dp).clip(Shapes.pill).background(Ink.raised)) {
+    }
+    val sweep = androidx.compose.animation.core.rememberInfiniteTransition(label = "compile")
+    val x by sweep.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable<Float>(
+            tween(1100, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        ),
+        label = "x",
+    )
+    Box(
+        Modifier.fillMaxSize().graphicsLayer { alpha = shown }.background(Ink.ground.copy(alpha = 0.62f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Canvas(Modifier.fillMaxWidth().height(5.dp).clip(Shapes.pill).background(Ink.raised)) {
                 val w = size.width * 0.35f
                 drawRoundRect(
-                    Ink.text,
+                    icon.hue,
                     topLeft = Offset(x * size.width, 0f),
                     size = Size(w, size.height),
                     cornerRadius = CornerRadius(size.height / 2),
@@ -453,9 +501,8 @@ private fun CompileBar(state: SessionState) {
                 buildString {
                     append(if (passes > 0) "Compiling $passes pass${if (passes == 1) "" else "es"}" else "Compiling shader")
                     if (seconds > 0) append(" · ${seconds}s")
-                    if (seconds >= 4) append(" · the game shows unshaded meanwhile")
                 },
-                style = Type.small,
+                style = Type.small.copy(color = Ink.text),
             )
         }
     }
@@ -463,7 +510,7 @@ private fun CompileBar(state: SessionState) {
 
 /** The screen's question: what is shading my games, and what does it look like? */
 @Composable
-private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: Int, stacked: Boolean) {
+private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: Int) {
     val preset = presets.firstOrNull { it.path == state.profile.preset }
     val name = preset?.name ?: state.profile.preset?.let { File(it).nameWithoutExtension } ?: "No shader"
     Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -478,40 +525,8 @@ private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: I
                 style = Type.small,
             )
         }
-        CompileBar(state)
-        if (stacked) {
-            // Narrow portrait screens: the facts sit beside the preview rather than under it.
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.Top) {
-                Box(Modifier.weight(0.62f)) { ShaderPreview(previewMax) }
-                Box(Modifier.weight(0.38f)) { GameFacts(state, stacked = true) }
-            }
-        } else {
-            ShaderPreview(previewMax)
-            GameFacts(state, stacked = false)
-        }
-        AnimatedVisibility(state.editingUsesSensors, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.padding(top = 8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Reacts to tilt", style = Type.bodyMedium)
-                        Text(
-                            when (state.neutralMode) {
-                                NeutralMode.Auto -> "Level resets when you settle into a new position."
-                                NeutralMode.Fixed -> "Level only changes when you press Recenter."
-                                NeutralMode.Follow -> "Level slowly follows how you hold the device."
-                            },
-                            style = Type.small,
-                        )
-                    }
-                    TextAction("Recenter") { Session.recenterTilt() }
-                }
-                Segments(
-                    "Level position",
-                    NeutralMode.entries.map { it.key to it.label },
-                    state.neutralMode.key,
-                ) { Session.setNeutralMode(NeutralMode.of(it)) }
-            }
-        }
+        ShaderPreview(previewMax) { CompileOverlay(state) }
+        GameFacts(state, stacked = false)
         val err = state.startError ?: state.presetError ?: state.status?.error
         AnimatedVisibility(err != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Text(
@@ -605,42 +620,45 @@ private fun GameFacts(state: SessionState, stacked: Boolean) {
     }
 }
 
+/** How a tilt shader finds level. Only offered while the shader reads the motion sensors. */
 @Composable
-private fun RulesSummary(state: SessionState, onRules: () -> Unit) {
-    val r = state.rules
-    Section("Where it shades") {
+private fun TiltSection(state: SessionState) {
+    Section(null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Crossfade(
-                when {
-                    r.onlyPicked && r.picked.isEmpty() -> "Only apps you pick. None picked yet."
-                    r.onlyPicked -> "Only the ${r.picked.size} app${if (r.picked.size == 1) "" else "s"} you picked."
-                    r.skipped.isEmpty() -> "Every app, including ones you install later."
-                    else -> "Every app except ${r.skipped.size}."
-                },
-                label = "rules",
-                modifier = Modifier.weight(1f),
-            ) { Text(it, style = Type.body) }
-            TextAction("Choose apps", Ink.text, onRules)
+            Column(Modifier.weight(1f)) {
+                Text("Reacts to tilt", style = Type.bodyMedium)
+                Text(
+                    when (state.neutralMode) {
+                        NeutralMode.Auto -> "Level resets when you settle into a new position."
+                        NeutralMode.Fixed -> "Level only changes when you press Recenter."
+                        NeutralMode.Follow -> "Level slowly follows how you hold the device."
+                    },
+                    style = Type.small,
+                )
+            }
+            TextAction("Recenter") { Session.recenterTilt() }
         }
+        Segments(
+            "Level position",
+            NeutralMode.entries.map { it.key to it.label },
+            state.neutralMode.key,
+        ) { Session.setNeutralMode(NeutralMode.of(it)) }
     }
 }
 
+/** Says which settings a page changes when an app has its own. */
 @Composable
-private fun AppProfileSection(state: SessionState) {
+private fun ProfileNote(state: SessionState) {
     val context = LocalContext.current
     AnimatedVisibility(
         state.editingKey != ProfileStore.DEFAULT,
         enter = expandVertically() + fadeIn(),
         exit = shrinkVertically() + fadeOut(),
     ) {
-        Section(appLabel(context, state.editingKey)) {
-            Text("The shader and placement here apply only in this app.", style = Type.body.copy(color = Ink.muted))
-            Row {
-                TextAction("Back to All apps") { Session.edit(ProfileStore.DEFAULT) }
-                Spacer(Modifier.weight(1f))
-                TextAction("Delete these settings", Ink.negative) { Session.deleteAppProfile(state.editingKey) }
-            }
-        }
+        Text(
+            "These apply only in ${appLabel(context, state.editingKey)}.",
+            style = Type.body.copy(color = Ink.muted),
+        )
     }
 }
 
@@ -693,9 +711,11 @@ private fun ToggleRow(title: String, description: String?, checked: Boolean, onC
 }
 
 @Composable
-private fun PlacementSection(c: AreaConfig) {
+private fun PlacementSection(state: SessionState) {
+    val c = state.profile.config
     fun set(f: (AreaConfig) -> AreaConfig) = Session.setConfig(f(c))
-    Section("Placement") {
+    ProfileNote(state)
+    Section(null) {
         Segments(
             "Shaded image",
             listOf("match" to "Same", "integer" to "Integer", "fit" to "Fit", "stretch" to "Stretch"),
@@ -769,7 +789,7 @@ private fun OriginalSizePicker(current: IntArray?, onPick: (IntArray?) -> Unit) 
 private fun ScreenshotSection(state: SessionState) {
     val context = LocalContext.current
     fun send(action: String) = context.startService(Intent(context, OverlayService::class.java).setAction(action))
-    Section("Screenshots") {
+    Section(null) {
         Text(
             "The usual screenshot buttons skip the shader. While playing, use the notification's Screenshot button.",
             style = Type.body.copy(color = Ink.muted),
@@ -901,8 +921,8 @@ private fun PresetList(state: SessionState, library: ShaderLibrary) {
         }
     }
     val selected = state.profile.preset
+    Box {
     Column {
-        CompileBar(state)
         FolderChips(tops, folder) { folder = it; sub = null }
         AnimatedVisibility(subs.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Box(Modifier.padding(top = 8.dp)) { FolderChips(subs, sub) { sub = it } }
@@ -930,6 +950,34 @@ private fun PresetList(state: SessionState, library: ShaderLibrary) {
             }
             item { Spacer(Modifier.height(16.dp)) }
         }
+    }
+    // Over the top edge rather than above the list, so the list doesn't move while it compiles.
+    ThinCompileBar(state.loadingPreset, Modifier.align(Alignment.TopCenter).offset(y = (-6).dp))
+    }
+}
+
+/** A thin sweeping bar in the icon's color, faded in while a shader compiles. Takes no space. */
+@Composable
+private fun ThinCompileBar(loading: Boolean, modifier: Modifier) {
+    val icon by AppIcon.current.collectAsStateWithLifecycle()
+    val shown by animateFloatAsState(if (loading) 1f else 0f, tween(260), label = "thin")
+    if (shown == 0f) return
+    val sweep = androidx.compose.animation.core.rememberInfiniteTransition(label = "thin")
+    val x by sweep.animateFloat(
+        initialValue = -0.35f,
+        targetValue = 1f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable<Float>(
+            tween(1100, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+        ),
+        label = "x",
+    )
+    Canvas(modifier.fillMaxWidth().height(3.dp).graphicsLayer { alpha = shown }.clip(Shapes.pill)) {
+        drawRoundRect(
+            icon.hue,
+            topLeft = Offset(x * size.width, 0f),
+            size = Size(size.width * 0.35f, size.height),
+            cornerRadius = CornerRadius(size.height / 2),
+        )
     }
 }
 

@@ -7,6 +7,7 @@ import android.view.Surface
 import android.view.TextureView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -31,7 +32,7 @@ private const val SCENE_H = 144f
 
 /** A live test scene drawn through the current shader. Runs only while the screen is started. */
 @Composable
-fun ShaderPreview(maxHeightDp: Int, modifier: Modifier = Modifier) {
+fun ShaderPreview(maxHeightDp: Int, modifier: Modifier = Modifier, overlay: @Composable BoxScope.() -> Unit = {}) {
     val link = remember { PreviewLink() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -66,6 +67,7 @@ fun ShaderPreview(maxHeightDp: Int, modifier: Modifier = Modifier) {
                 },
                 modifier = Modifier.fillMaxSize(),
             )
+            overlay()
         }
     }
 }

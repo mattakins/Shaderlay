@@ -4,6 +4,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.annotation.DrawableRes
+import androidx.compose.ui.graphics.Color
 import com.shaderlay.app.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -16,13 +17,17 @@ enum class IconColor(
     /** The CRT phosphor it's named after, if any. */
     val phosphor: String?,
     private val alias: String,
+    /** The phosphor's own color, for accents that follow the icon (the compile bar). */
+    val hue: Color,
     @DrawableRes val logoBackground: Int,
     @DrawableRes val logoForeground: Int,
+    /** The "S" alone, cropped to its own bounds. */
+    @DrawableRes val logoMark: Int,
 ) {
-    Green("green", "Green", "P1", "IconGreen", R.drawable.logo_green_background, R.drawable.logo_green_foreground),
-    Amber("amber", "Amber", "P3", "IconAmber", R.drawable.logo_amber_background, R.drawable.logo_amber_foreground),
-    White("white", "White", "P4", "IconWhite", R.drawable.logo_white_background, R.drawable.logo_white_foreground),
-    Cyan("cyan", "Cyan", null, "IconCyan", R.drawable.logo_cyan_background, R.drawable.logo_cyan_foreground);
+    Green("green", "Green", "P1", "IconGreen", Color(0xFF5CF08A), R.drawable.logo_green_background, R.drawable.logo_green_foreground, R.drawable.logo_green_mark),
+    Amber("amber", "Amber", "P3", "IconAmber", Color(0xFFFFB347), R.drawable.logo_amber_background, R.drawable.logo_amber_foreground, R.drawable.logo_amber_mark),
+    White("white", "White", "P4", "IconWhite", Color(0xFFE8ECF2), R.drawable.logo_white_background, R.drawable.logo_white_foreground, R.drawable.logo_white_mark),
+    Cyan("cyan", "Cyan", null, "IconCyan", Color(0xFF5CE1F0), R.drawable.logo_cyan_background, R.drawable.logo_cyan_foreground, R.drawable.logo_cyan_mark);
 
     fun component(context: Context) = ComponentName(context.packageName, "com.shaderlay.app.$alias")
 
