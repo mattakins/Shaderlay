@@ -43,6 +43,8 @@ data class EngineStatus(
     val compiling: Boolean = false,
     /** The original size couldn't be measured; [native] is an estimate. */
     val nativeEstimated: Boolean = false,
+    /** The screen shows a different rotation than Android reports; shading is paused. */
+    val rotationMismatch: Boolean = false,
 ) {
     companion object {
         fun parse(json: String?): EngineStatus? {
@@ -64,6 +66,7 @@ data class EngineStatus(
                 error = if (o.isNull("error")) null else o.optString("error"),
                 compiling = !o.isNull("compiling") && o.has("compiling"),
                 nativeEstimated = o.optBoolean("nativeEstimated", false),
+                rotationMismatch = o.optBoolean("rotationMismatch", false),
             )
         }
     }
@@ -186,7 +189,7 @@ object Session {
                 val s = withContext(Dispatchers.Default) { EngineStatus.parse(NativeEngine.nativeStatus()) }
                 _state.update {
                     // Remember what was measured over a game; on Shaderlay's own screen there is none.
-                    val game = s != null && it.shading && s.content != null && s.native != null
+                    val game = s != null && it.shading && s.content != null && s.native != null && !s.rotationMismatch
                     it.copy(status = s, lastGame = if (game) s else it.lastGame)
                 }
                 if (s != null && !s.running) {

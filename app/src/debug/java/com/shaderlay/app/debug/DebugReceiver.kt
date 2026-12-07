@@ -26,6 +26,9 @@ class DebugReceiver : BroadcastReceiver() {
             "shaderlay.debug.STATUS" -> resultData = NativeEngine.nativeStatus() ?: "{}"
             // What each way of reading the screen size reports, to check them after a rotation.
             "shaderlay.debug.SIZES" -> resultData = sizes(context)
+            // Imitate a rotation desync: `--ez swapped true` records at the turned size.
+            "shaderlay.debug.SWAP_CAPTURE" ->
+                com.shaderlay.app.service.CaptureService.debugSwapCapture(intent.getBooleanExtra("swapped", true))
             "shaderlay.debug.PRESET" -> Session.selectPreset(intent.getStringExtra("path"))
             "shaderlay.debug.CONFIG" -> intent.getStringExtra("json")?.let {
                 Session.setConfig(AreaConfig.fromJson(JSONObject(it)))

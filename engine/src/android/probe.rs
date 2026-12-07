@@ -16,7 +16,15 @@ struct Job {
 enum Msg {
     /// The worker has its own copy; the mapped buffer can be released.
     Copied,
-    Done(Option<Detection>),
+    Done(Finding),
+}
+
+/// One probe's result.
+#[derive(Clone, Copy)]
+pub struct Finding {
+    pub detection: Option<Detection>,
+    /// The capture holds the screen turned the other way (see [detect::rotated_screen]).
+    pub rotated: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,8 +46,8 @@ pub struct Detector {
 pub struct Poll {
     /// The mapped buffer handed to [Detector::submit] is no longer read and can be unmapped.
     pub released: bool,
-    /// A finished detection.
-    pub result: Option<Option<Detection>>,
+    /// A finished probe.
+    pub result: Option<Finding>,
 }
 
 impl Detector {
@@ -63,10 +71,12 @@ impl Detector {
                         height: job.height,
                         stride: job.width * 4,
                     };
-                    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        detect::detect(&frame, job.threshold)
+                    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Finding {
+                        detection: detect::detect(&frame, job.threshold),
+                        rotated: detect::content_rect(&frame, job.threshold)
+                            .is_some_and(|r| detect::rotated_screen(&frame, r)),
                     }))
-                    .unwrap_or(None);
+                    .unwrap_or(Finding { detection: None, rotated: false });
                     if msg_tx.send(Msg::Done(found)).is_err() {
                         break;
                     }

@@ -343,6 +343,37 @@ pub fn detect(f: &Frame, threshold: u8) -> Option<Detection> {
     })
 }
 
+/// Whether the capture holds the screen turned the other way: Android reports one rotation
+/// while the screen shows the other (seen on the Retroid Pocket Classic), so the recording
+/// shrinks the real screen into the wrong shape with black bars on two sides. `found` is the
+/// lit area. A portrait app boxed on a landscape screen looks the same, so the caller also
+/// checks that no game was measured.
+pub fn rotated_screen(f: &Frame, found: Rect) -> bool {
+    let (w, h) = (f.width as i32, f.height as i32);
+    if w == h {
+        return false;
+    }
+    // The turned screen fills the short side; its long side shrinks to short * short / long.
+    let (short, long) = (w.min(h), w.max(h));
+    let inner = ((short as f64) * (short as f64) / (long as f64)).round() as i32;
+    let bar = (long - inner) / 2;
+    if bar < 8 {
+        return false;
+    }
+    // The image reaches both bars (within rounding) and the bars are pure black.
+    let (start, end) = if w > h { (found.x, found.x + found.w) } else { (found.y, found.y + found.h) };
+    if (start - bar).abs() > 2 || (end - (bar + inner)).abs() > 2 {
+        return false;
+    }
+    let black = |x: usize, y: usize| f.px(x, y).iter().all(|&c| c <= 2);
+    let bar = bar as usize - 2;
+    if w > h {
+        (0..f.height).step_by(4).all(|y| (0..bar).all(|x| black(x, y) && black(f.width - 1 - x, y)))
+    } else {
+        (0..bar).all(|y| (0..f.width).step_by(4).all(|x| black(x, y) && black(x, f.height - 1 - y)))
+    }
+}
+
 /// Smooths detections over time so a dark scene doesn't shrink the game area.
 #[derive(Default)]
 pub struct Stabilizer {
@@ -555,6 +586,68 @@ mod tests {
         let d = detect(&f, 16).unwrap();
         assert_eq!(d.native, Some((160, 144)));
         assert_eq!(d.rect, rect);
+    }
+
+    /// A 1080x1240 portrait screen with a GBC game along the top at 6.75x.
+    fn portrait_gbc() -> Vec<u8> {
+        let (mut buf, _) = fractional(1080, 972, 160, 144, 6.75, (0, 0, 160, 144));
+        buf.resize(1080 * 1240 * 4, 0);
+        buf
+    }
+
+    #[test]
+    fn screen_turned_into_landscape_capture() {
+        // The real screen is portrait but the capture is landscape: Android shrinks the
+        // screen to 941x1080 and puts black bars either side, smoothing as it scales.
+        let src = portrait_gbc();
+        let (sw, sh, cw, ch) = (1080usize, 1240usize, 1240usize, 1080usize);
+        let inner = 941;
+        let x0 = (cw - inner) / 2;
+        let mut buf = vec![0u8; cw * ch * 4];
+        for y in 0..ch {
+            for x in 0..inner {
+                // Average a 2x2 neighborhood of the source, like a filtered scale.
+                let fx = (x as f64 + 0.5) * sw as f64 / inner as f64 - 0.5;
+                let fy = (y as f64 + 0.5) * sh as f64 / ch as f64 - 0.5;
+                let (x1, y1) = (fx.max(0.0) as usize, fy.max(0.0) as usize);
+                let (x2, y2) = ((x1 + 1).min(sw - 1), (y1 + 1).min(sh - 1));
+                for c in 0..4 {
+                    let p = |x: usize, y: usize| src[(y * sw + x) * 4 + c] as u32;
+                    let v = (p(x1, y1) + p(x2, y1) + p(x1, y2) + p(x2, y2)) / 4;
+                    buf[(y * cw + x0 + x) * 4 + c] = v as u8;
+                }
+            }
+        }
+        let f = Frame {
+            data: &buf,
+            width: cw,
+            height: ch,
+            stride: cw * 4,
+        };
+        let found = content_rect(&f, 16).unwrap();
+        assert!(rotated_screen(&f, found));
+        assert!(!detect(&f, 16).unwrap().is_known());
+    }
+
+    #[test]
+    fn normal_screens_are_not_turned() {
+        let buf = portrait_gbc();
+        let f = Frame {
+            data: &buf,
+            width: 1080,
+            height: 1240,
+            stride: 1080 * 4,
+        };
+        assert!(!rotated_screen(&f, content_rect(&f, 16).unwrap()));
+        // A GBC game at 7.5x on a landscape screen has narrow bars, not turned-screen ones.
+        let (buf, _) = fractional(1240, 1080, 160, 144, 7.5, (0, 0, 160, 144));
+        let f = Frame {
+            data: &buf,
+            width: 1240,
+            height: 1080,
+            stride: 1240 * 4,
+        };
+        assert!(!rotated_screen(&f, content_rect(&f, 16).unwrap()));
     }
 
     #[test]

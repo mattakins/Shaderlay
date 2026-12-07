@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use super::egl::{Egl, EglImage, GL_TEXTURE_EXTERNAL_OES};
 use super::gfx::{external_texture, Gfx, Target};
-use super::probe::Detector;
+use super::probe::{Detector, Finding};
 use crate::detect::{Detection, Stabilizer};
 use crate::layout::{output_rect, OutputMode, Rect};
 
@@ -27,6 +27,10 @@ const ESTIMATE_LINES: i32 = 270;
 
 /// How many frames a probe readback is spread over.
 const PROBE_STRIPS: i32 = 8;
+
+/// Probes in a row that must agree before shading pauses for, or resumes after, a screen
+/// turned the other way.
+const ROTATION_PROBES: u32 = 3;
 
 /// A probe copy being read back: the fence for its draw (until done) and the next row.
 struct ProbeRead {
@@ -89,6 +93,8 @@ pub struct Status {
     pub compiling: Option<String>,
     /// Frame timing over the last full second.
     pub timing: Timing,
+    /// The screen shows a different rotation than Android reports; shading is paused.
+    pub rotation_mismatch: bool,
 }
 
 /// Frame timing over one second, for finding where frames are lost.
@@ -364,6 +370,10 @@ struct Engine {
     /// Signals when the last drawn frame's GPU work is done.
     frame_fence: Option<glow::Fence>,
     last_drawn: Option<Instant>,
+    /// Probes in a row that saw, or didn't see, the screen turned the other way.
+    rotation_seen: u32,
+    rotation_clear: u32,
+    rotation_mismatch: bool,
 }
 
 impl Engine {
@@ -427,6 +437,9 @@ impl Engine {
             timing: TimingSums::default(),
             frame_fence: None,
             last_drawn: None,
+            rotation_seen: 0,
+            rotation_clear: 0,
+            rotation_mismatch: false,
         })
     }
 
@@ -910,6 +923,30 @@ impl Engine {
         self.render()
     }
 
+    /// Pause shading while the capture shows the screen turned the other way, since the
+    /// overlay can't line up with it. A portrait app boxed on a landscape screen looks alike,
+    /// so only count probes where no game was measured, and need a few in a row either way.
+    fn track_rotation(&mut self, found: &Finding) {
+        let turned = found.rotated && !found.detection.is_some_and(|d| d.is_known());
+        if turned {
+            self.rotation_seen = (self.rotation_seen + 1).min(ROTATION_PROBES);
+            self.rotation_clear = 0;
+        } else {
+            self.rotation_clear = (self.rotation_clear + 1).min(ROTATION_PROBES);
+            self.rotation_seen = 0;
+        }
+        let was = self.rotation_mismatch;
+        if !was && self.rotation_seen >= ROTATION_PROBES {
+            self.rotation_mismatch = true;
+        } else if was && self.rotation_clear >= ROTATION_PROBES {
+            self.rotation_mismatch = false;
+        }
+        if self.rotation_mismatch != was {
+            log::warn!("screen rotation out of sync: {}", self.rotation_mismatch);
+            self.status.lock().unwrap().rotation_mismatch = self.rotation_mismatch;
+        }
+    }
+
     /// Where the game is on the captured screen and its original resolution.
     fn game_area(&mut self) -> Result<(Rect, (i32, i32))> {
         let cap = self.capture.as_ref().unwrap();
@@ -924,8 +961,9 @@ impl Engine {
                 let now = Instant::now();
                 let held = self.detect_holdoff.is_some_and(|t| now < t);
                 // A readback started on an earlier frame: use it once the GPU has finished it.
-                if let Some(d) = self.poll_probe() {
-                    if self.stabilizer.push(d) {
+                if let Some(found) = self.poll_probe() {
+                    self.track_rotation(&found);
+                    if self.stabilizer.push(found.detection) {
                         log::info!("game area {:?}", self.stabilizer.current());
                     }
                 }
@@ -1057,7 +1095,7 @@ impl Engine {
 
     /// Advance the probe without waiting: hand a finished readback to the detection thread,
     /// release the buffer once it's copied, and return a finished detection.
-    fn poll_probe(&mut self) -> Option<Option<Detection>> {
+    fn poll_probe(&mut self) -> Option<Finding> {
         let (pbo, bytes) = self.probe_pbo?;
         let p = self.detector.poll();
         if p.released {
@@ -1136,6 +1174,16 @@ impl Engine {
         let (area, native) = self.game_area()?;
         let probe_ms = probe_start.elapsed().as_secs_f32() * 1000.0;
         self.timing.probe_ms_max = self.timing.probe_ms_max.max(probe_ms);
+        if self.rotation_mismatch {
+            // The overlay can't line up with a screen turned the other way: show the game
+            // as it is (a clear overlay) and keep probing until the rotation is back in sync.
+            unsafe {
+                self.gfx
+                    .composite(&self.gl, None, (ow, oh), Rect::default(), [0.0; 4], false);
+            }
+            self.egl.swap(surface)?;
+            return Ok(());
+        }
         let (nw, nh) = (native.0.max(1), native.1.max(1));
 
         // Capture and overlay can differ in size (e.g. mid-rotation); map between them.

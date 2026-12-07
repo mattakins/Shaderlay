@@ -84,6 +84,7 @@ class CaptureService : Service() {
             }
         }, main)
         projection = mp
+        instance = this
 
         val (w, h) = displaySize()
         size = w to h
@@ -117,10 +118,36 @@ class CaptureService : Service() {
         // While a tilt shader is on screen, Recenter takes the place of Save image
         // (notifications show three actions).
         notificationJob = CoroutineScope(Dispatchers.Main).launch {
-            Session.state.map { it.tiltActive }.distinctUntilChanged().collect { tilt ->
-                getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(tilt))
+            launch {
+                Session.state.map { it.tiltActive }.distinctUntilChanged().collect { tilt ->
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(tilt))
+                }
+            }
+            // The engine pauses shading while the screen and Android disagree on the rotation;
+            // say why, and take the alert away once they agree again.
+            Session.state.map { it.status?.rotationMismatch == true }.distinctUntilChanged().collect { out ->
+                val nm = getSystemService(NotificationManager::class.java)
+                if (out) nm.notify(ROTATION_ID, rotationNotification()) else nm.cancel(ROTATION_ID)
             }
         }
+    }
+
+    private fun rotationNotification(): Notification {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(
+            NotificationChannel(ALERTS, "Shading paused", NotificationManager.IMPORTANCE_HIGH),
+        )
+        val open = PendingIntent.getActivity(
+            this, 5, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        return Notification.Builder(this, ALERTS)
+            .setSmallIcon(R.drawable.ic_tile)
+            .setContentTitle("Shading paused")
+            .setContentText("Screen rotation is out of sync. Rotate the device to fix it.")
+            .setStyle(Notification.BigTextStyle().bigText("Screen rotation is out of sync. Rotate the device to fix it."))
+            .setContentIntent(open)
+            .setOnlyAlertOnce(true)
+            .build()
     }
 
     private fun displaySize(): Pair<Int, Int> {
@@ -131,9 +158,9 @@ class CaptureService : Service() {
         return m.widthPixels to m.heightPixels
     }
 
-    private fun resizeIfNeeded() {
+    private fun resizeIfNeeded(swapped: Boolean = false) {
         val vd = display ?: return
-        val (w, h) = displaySize()
+        val (w, h) = displaySize().let { if (swapped) it.second to it.first else it }
         if (w to h == size) return
         Log.i(TAG, "display resized to ${w}x$h")
         size = w to h
@@ -158,6 +185,8 @@ class CaptureService : Service() {
     override fun onDestroy() {
         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displayListener)
         notificationJob?.cancel()
+        getSystemService(NotificationManager::class.java).cancel(ROTATION_ID)
+        if (instance === this) instance = null
         running = false
         Session.onEngineStopped()
         display?.release()
@@ -216,6 +245,8 @@ class CaptureService : Service() {
         private const val TAG = "CaptureService"
         private const val CHANNEL = "overlay"
         private const val NOTIFICATION_ID = 1
+        private const val ALERTS = "alerts"
+        private const val ROTATION_ID = 2
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val ACTION_STOP = "com.shaderlay.app.STOP"
@@ -223,6 +254,17 @@ class CaptureService : Service() {
 
         @Volatile var running = false
             private set
+
+        @Volatile private var instance: CaptureService? = null
+
+        /**
+         * Testing only: record at the screen's size turned sideways (or back), which is what
+         * the capture looks like when Android and the screen disagree on the rotation.
+         */
+        fun debugSwapCapture(swapped: Boolean) {
+            val s = instance ?: return
+            s.main.post { s.resizeIfNeeded(swapped) }
+        }
 
         fun start(context: Context, code: Int, data: Intent) {
             Session.onStarting()

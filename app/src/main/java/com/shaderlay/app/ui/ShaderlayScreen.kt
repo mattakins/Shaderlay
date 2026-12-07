@@ -535,6 +535,8 @@ private fun GameFacts(state: SessionState, stacked: Boolean) {
             }
         }
         val note = when {
+            state.running && state.status?.rotationMismatch == true ->
+                "Paused: screen rotation is out of sync. Rotate the device to fix it."
             past && s!!.nativeEstimated -> "From the last game. Its size couldn't be measured, so the shader got a retro-sized estimate."
             past -> "From the last game you played."
             !state.running -> "Switch Shaderlay on and open a game to measure it."
