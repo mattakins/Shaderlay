@@ -3,11 +3,17 @@ package com.shaderlay.app.ui
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
-import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import com.shaderlay.app.core.ProfileStore
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -75,54 +81,58 @@ private fun loadApps(context: Context): List<InstalledApp> {
         .sortedBy { it.label.lowercase() }
 }
 
-/** Which apps get shaded: every app (minus some), or only the ones picked. */
+/**
+ * Which apps get shaded (every app minus some, or only the ones picked), and which apps have
+ * their own shader settings. [onEditApp] leaves the page once an app's settings are chosen
+ * for editing, so the shader list shows them.
+ */
 @Composable
-fun RulesPane(state: SessionState) {
+fun RulesPane(state: SessionState, onEditApp: () -> Unit) {
     val context = LocalContext.current
     var apps by remember { mutableStateOf<List<InstalledApp>?>(null) }
     LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { loadApps(context) } }
     var query by remember { mutableStateOf("") }
     val rules = state.rules
     val profiles = remember(state.editingKey, state.profile) { Session.appProfiles().toSet() }
+    val list = apps
+    val q = query.trim().lowercase()
+    val shown = remember(list, q) {
+        when {
+            list == null -> emptyList()
+            q.isEmpty() -> list
+            else -> list.filter { q in it.label.lowercase() || q in it.pkg }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
+        EditingNote(state, list)
         Segments(
             null,
             listOf("all" to "Every app", "picked" to "Only apps I pick"),
             if (rules.onlyPicked) "picked" else "all",
         ) { Session.setOnlyPicked(it == "picked") }
-        Spacer(Modifier.height(10.dp))
-        AnimatedContent(rules.onlyPicked, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "rule hint") { only ->
-            Text(
-                if (only) {
-                    val n = rules.picked.size
-                    if (n == 0) "Nothing is shaded yet. Switch on the games to shade." else "Shading $n app${if (n == 1) "" else "s"}."
-                } else {
-                    val n = rules.skipped.size
-                    if (n == 0) "Shading everything. Switch off any app to leave it alone." else "Shading everything except $n app${if (n == 1) "" else "s"}."
-                },
-                style = Type.body.copy(color = Ink.muted),
-            )
+        Spacer(Modifier.height(12.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Applies to the apps listed, so a search narrows what it selects.
+            QuietButton("Select all", enabled = shown.isNotEmpty()) { Session.setAppsShaded(shown.map { it.pkg }, true) }
+            QuietButton("Select none", enabled = shown.isNotEmpty()) { Session.setAppsShaded(shown.map { it.pkg }, false) }
         }
         Spacer(Modifier.height(14.dp))
         SearchField(query, "Search apps") { query = it }
         Spacer(Modifier.height(6.dp))
-        val list = apps
         if (list == null) {
             Text("Finding your apps…", style = Type.body.copy(color = Ink.muted), modifier = Modifier.padding(vertical = 16.dp))
             return@Column
         }
-        val q = query.trim().lowercase()
-        val shown = remember(list, q) { if (q.isEmpty()) list else list.filter { q in it.label.lowercase() || q in it.pkg } }
         val (games, others) = shown.partition { it.game }
         LazyColumn(Modifier.fillMaxSize()) {
             if (games.isNotEmpty()) {
                 item(key = "h:games") { GroupLabel("Games and emulators") }
-                items(games, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg), it.pkg in profiles) }
+                items(games, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg), it.pkg in profiles, onEditApp) }
             }
             if (others.isNotEmpty()) {
                 item(key = "h:others") { GroupLabel("Other apps") }
-                items(others, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg), it.pkg in profiles) }
+                items(others, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg), it.pkg in profiles, onEditApp) }
             }
             if (shown.isEmpty()) {
                 item { Text("No app matches “$query”.", style = Type.body.copy(color = Ink.muted), modifier = Modifier.padding(vertical = 16.dp)) }
@@ -137,8 +147,34 @@ private fun GroupLabel(text: String) {
     Text(text, style = Type.small, modifier = Modifier.padding(top = 18.dp, bottom = 6.dp))
 }
 
+/** While one app's own settings are being edited, says so and offers the way back. */
 @Composable
-private fun AppRow(app: InstalledApp, shaded: Boolean, ownSettings: Boolean) {
+private fun EditingNote(state: SessionState, apps: List<InstalledApp>?) {
+    val editing = state.editingKey != ProfileStore.DEFAULT
+    AnimatedVisibility(editing, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        val name = apps?.firstOrNull { it.pkg == state.editingKey }?.label ?: state.editingKey
+        Row(Modifier.fillMaxWidth().padding(bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Editing $name's own settings", style = Type.body, modifier = Modifier.weight(1f))
+            QuietButton("Back to All apps") { Session.edit(ProfileStore.DEFAULT) }
+        }
+    }
+}
+
+@Composable
+private fun QuietButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    Box(
+        Modifier.focusRing().clip(Shapes.pill).background(Ink.surface)
+            .clickable(enabled = enabled, onClick = onClick)
+            .height(40.dp).padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, style = Type.bodyMedium.copy(color = if (enabled) Ink.nav else Ink.faint), maxLines = 1)
+    }
+}
+
+@Composable
+private fun AppRow(app: InstalledApp, shaded: Boolean, ownSettings: Boolean, onEditApp: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().focusRing(Shapes.inner).clip(Shapes.inner)
             .clickable { Session.setAppShaded(app.pkg, !shaded) }
@@ -151,8 +187,39 @@ private fun AppRow(app: InstalledApp, shaded: Boolean, ownSettings: Boolean) {
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(app.label, style = Type.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (ownSettings) Text("Has its own shader settings", style = Type.small)
+            if (ownSettings) Text("Own shader settings", style = Type.small)
         }
+        // Per-app shader settings: start, edit or remove them.
+        Box {
+            Box(
+                Modifier.size(40.dp).focusRing().clip(Shapes.pill)
+                    .clickable(onClickLabel = "Shader settings for ${app.label}") { menu = true },
+                contentAlignment = Alignment.Center,
+            ) { Text("⋯", style = Type.section.copy(color = Ink.faint)) }
+            DropdownMenu(
+                expanded = menu,
+                onDismissRequest = { menu = false },
+                containerColor = Ink.raised,
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                if (ownSettings) {
+                    DropdownMenuItem(
+                        text = { Text("Edit its shader settings", style = Type.body) },
+                        onClick = { menu = false; Session.edit(app.pkg); onEditApp() },
+                    )
+                    DropdownMenuItem(
+                        text = { Text("Delete its own settings", style = Type.body.copy(color = Ink.negative)) },
+                        onClick = { menu = false; Session.deleteAppProfile(app.pkg) },
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text("Give it its own shader settings", style = Type.body) },
+                        onClick = { menu = false; Session.createAppProfile(app.pkg); onEditApp() },
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.width(4.dp))
         Switch(
             checked = shaded,
             onCheckedChange = { Session.setAppShaded(app.pkg, it) },

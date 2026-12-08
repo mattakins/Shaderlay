@@ -386,6 +386,10 @@ object Session {
 
     fun setAppShaded(pkg: String, shaded: Boolean) = updateRules { it.with(pkg, shaded) }
 
+    /** Select all or none of these apps, in one save. */
+    fun setAppsShaded(pkgs: Collection<String>, shaded: Boolean) =
+        updateRules { r -> pkgs.fold(r) { acc, pkg -> acc.with(pkg, shaded) } }
+
     private fun updateRules(change: (Rules) -> Rules) {
         val rules = change(_state.value.rules)
         rules.save(settings)

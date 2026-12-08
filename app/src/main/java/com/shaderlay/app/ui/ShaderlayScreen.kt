@@ -107,7 +107,7 @@ private const val TAB_PARAMS = "Parameters"
 
 /** Views opened from the logo menu, each with its own page and a way back. */
 internal enum class Page(val title: String) {
-    Apps("Where it shades"),
+    Apps("Apps"),
     Placement("Placement"),
     Tilt("Tilt"),
     Screenshots("Screenshots"),
@@ -170,7 +170,7 @@ fun ShaderlayScreen(
                     } else {
                         PageView(p, onBack = { page = null }) {
                             when (p) {
-                                Page.Apps -> RulesPane(state)
+                                Page.Apps -> RulesPane(state) { page = null }
                                 Page.Placement -> SettingsPage { PlacementSection(state) }
                                 Page.Tilt -> SettingsPage { TiltSection(state) }
                                 Page.Screenshots -> SettingsPage { ScreenshotSection(state) }
@@ -225,7 +225,7 @@ private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean, page: 
     Row(Modifier.fillMaxWidth().height(if (compact) 60.dp else 68.dp), verticalAlignment = Alignment.CenterVertically) {
         LogoMenu(showName = !compact, current = page, showTilt = state.editingUsesSensors, onPage = onPage)
         Spacer(Modifier.width(if (compact) 6.dp else 16.dp))
-        Box(Modifier.widthIn(max = if (compact) 150.dp else 280.dp)) { ProfileSwitcher(state) { onPage(Page.Apps) } }
+        Box(Modifier.widthIn(max = if (compact) 150.dp else 280.dp)) { AppsButton(state, page == Page.Apps) { onPage(Page.Apps) } }
         Spacer(Modifier.weight(1f))
         PowerToggle(on = state.running, starting = state.starting, enabled = ready && !state.starting, compact = compact) {
             if (state.running) CaptureService.stop(context) else ProjectionActivity.launch(context)
@@ -300,79 +300,20 @@ private fun isLaunchable(context: Context, pkg: String): Boolean =
         !pkg.contains("launcher") && pkg != context.packageName
 
 /**
- * Which app's settings are being edited, and where Shaderlay shades at all: both are about
- * apps, so they share one menu.
+ * Names whose settings are being edited (all apps, or one app with its own) and opens the
+ * apps page, where both where it shades and each app's own settings live.
  */
 @Composable
-private fun ProfileSwitcher(state: SessionState, onApps: () -> Unit) {
+private fun AppsButton(state: SessionState, open: Boolean, onClick: () -> Unit) {
     val context = LocalContext.current
-    var open by remember { mutableStateOf(false) }
-    val keys = remember(state.editingKey, state.profile, open) { Session.appProfiles() }
-    fun label(key: String) = if (key == ProfileStore.DEFAULT) "All apps" else appLabel(context, key)
-    Box {
-        Row(
-            Modifier.focusRing().clip(Shapes.pill).background(Ink.surface).clickable { open = true }
-                .height(40.dp).padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(label(state.editingKey), style = Type.bodyMedium.copy(color = Ink.nav), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("  ▾", style = Type.small)
-        }
-        DropdownMenu(
-            expanded = open,
-            onDismissRequest = { open = false },
-            containerColor = Ink.raised,
-            shape = RoundedCornerShape(18.dp),
-            offset = DpOffset(0.dp, 6.dp),
-            modifier = Modifier.widthIn(min = 260.dp),
-        ) {
-            Text("Settings for", style = Type.small, modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 2.dp))
-            (listOf(ProfileStore.DEFAULT) + keys).forEach { key ->
-                DropdownMenuItem(
-                    text = { Text(label(key), style = Type.body.copy(color = if (key == state.editingKey) Ink.text else Ink.nav)) },
-                    onClick = { open = false; Session.edit(key) },
-                )
-            }
-            val last = state.lastAppPackage
-            if (last != null && last !in keys && isLaunchable(context, last)) {
-                DropdownMenuItem(
-                    text = { Text("Own settings for ${appLabel(context, last)}", style = Type.body) },
-                    onClick = { open = false; Session.createAppProfile(last) },
-                )
-            }
-            if (state.editingKey != ProfileStore.DEFAULT) {
-                DropdownMenuItem(
-                    text = {
-                        Text(
-                            "Delete settings for ${label(state.editingKey)}",
-                            style = Type.body.copy(color = Ink.negative),
-                        )
-                    },
-                    onClick = { open = false; Session.deleteAppProfile(state.editingKey) },
-                )
-            }
-            // Where it shades at all, set apart on a darker step.
-            val r = state.rules
-            Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 2.dp).clip(RoundedCornerShape(12.dp)).background(Ink.surface)) {
-                DropdownMenuItem(
-                    text = {
-                        Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text("Where it shades", style = Type.bodyMedium.copy(color = Ink.nav))
-                            Text(
-                                when {
-                                    r.onlyPicked && r.picked.isEmpty() -> "Only apps you pick. None picked yet."
-                                    r.onlyPicked -> "Only the ${r.picked.size} app${if (r.picked.size == 1) "" else "s"} you picked"
-                                    r.skipped.isEmpty() -> "Every app"
-                                    else -> "Every app except ${r.skipped.size}"
-                                },
-                                style = Type.small,
-                            )
-                        }
-                    },
-                    onClick = { open = false; onApps() },
-                )
-            }
-        }
+    val label = if (state.editingKey == ProfileStore.DEFAULT) "All apps" else appLabel(context, state.editingKey)
+    val bg by animateColorAsState(if (open) Ink.raised else Ink.surface, label = "appsbg")
+    Row(
+        Modifier.focusRing().clip(Shapes.pill).background(bg).clickable(onClickLabel = "Choose apps", onClick = onClick)
+            .height(40.dp).padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, style = Type.bodyMedium.copy(color = Ink.nav), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -585,39 +526,45 @@ private fun scaleText(onScreen: Int, original: Int): String {
 /** What the engine found on screen: the game's size, its original size and the scale between. */
 @Composable
 private fun GameFacts(state: SessionState) {
-    // On this screen the overlay is hidden and no game is visible, so show the last one measured.
-    val past = state.uiVisible && state.lastGame != null
-    val s = if (past) state.lastGame else state.status
-    val c = s?.content
-    val n = s?.native
-    val measured = (state.running || past) && c != null && n != null
-    val game = if (measured) "${c!![2]} × ${c[3]}" else "—"
-    val original = if (measured) (if (s!!.nativeEstimated) "~" else "") + "${n!![0]} × ${n[1]}" else "—"
-    val scale = if (measured && !s!!.nativeEstimated) {
-        val sx = scaleText(c!![2], n!![0])
-        val sy = scaleText(c[3], n[1])
-        if (sx == sy) sx else "$sx $sy"
-    } else {
-        "—"
-    }
-    // One quiet line, so the preview keeps the room. Two lines are always reserved, so a longer
-    // message never moves the layout.
-    val line = when {
+    // Only when something needs the player: the full readout lives on the Placement page.
+    val m = measurement(state)
+    val note = when {
         state.running && state.status?.rotationMismatch == true ->
             "Paused: screen rotation is out of sync. Rotate the device to fix it."
-        measured -> buildString {
-            append("$game on screen · $original original")
-            if (scale != "—") append(" · $scale")
-            if (s!!.nativeEstimated) append(" (estimated)")
-            if (past) append(" · last game")
-        }
-        !state.running -> "Switch Shaderlay on and open a game to measure it."
-        state.uiVisible -> "Measured once a game is on screen."
-        else -> "Looking for the game…"
+        m != null && m.estimated ->
+            "Couldn't measure this game's pixels, so the shader is using an estimate. Set it in Placement."
+        else -> null
     }
-    Crossfade(line, label = "facts", modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp)) {
-        Text(it, style = Type.small.copy(fontFeatureSettings = "tnum"), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    AnimatedVisibility(note != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        Text(note.orEmpty(), style = Type.small)
     }
+}
+
+/** What detection found: the game's size on screen, its original size and the scale. */
+private class Measurement(val game: String, val original: String, val scale: String?, val estimated: Boolean, val past: Boolean) {
+    override fun toString() = buildString {
+        append("$game on screen · $original original")
+        if (scale != null) append(" · $scale")
+        if (estimated) append(" (estimated)")
+        if (past) append(" · last game")
+    }
+}
+
+/** The current game's measurement, or on Shaderlay's own screen the last game's; null if none. */
+private fun measurement(state: SessionState): Measurement? {
+    val past = state.uiVisible && state.lastGame != null
+    val s = (if (past) state.lastGame else state.status) ?: return null
+    val c = s.content ?: return null
+    val n = s.native ?: return null
+    if (!state.running && !past) return null
+    val scale = if (s.nativeEstimated) {
+        null
+    } else {
+        val sx = scaleText(c[2], n[0])
+        val sy = scaleText(c[3], n[1])
+        if (sx == sy) sx else "$sx $sy"
+    }
+    return Measurement("${c[2]} × ${c[3]}", "${n[0]} × ${n[1]}", scale, s.nativeEstimated, past)
 }
 
 /** How a tilt shader finds level. Only offered while the shader reads the motion sensors. */
@@ -737,7 +684,14 @@ private fun PlacementSection(state: SessionState) {
             c.nativeDetect,
         ) { v -> set { it.copy(nativeDetect = v) } }
         AnimatedVisibility(c.nativeDetect, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            OriginalSizePicker(c.nativeOverride) { size -> set { it.copy(nativeOverride = size) } }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                OriginalSizePicker(c.nativeOverride) { size -> set { it.copy(nativeOverride = size) } }
+                // What detection found, so a wrong guess is easy to spot and override.
+                Text(
+                    measurement(state)?.let { "Measured: $it" } ?: "Measured once a game is on screen.",
+                    style = Type.small.copy(fontFeatureSettings = "tnum"),
+                )
+            }
         }
         ToggleRow("Smooth final scaling", "Softens edges in Fit and Stretch.", c.smoothOutput) { v -> set { it.copy(smoothOutput = v) } }
     }

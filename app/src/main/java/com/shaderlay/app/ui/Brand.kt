@@ -280,7 +280,8 @@ internal fun LogoMenu(showName: Boolean, current: Page?, showTilt: Boolean, onPa
             containerColor = Ink.raised,
             shape = RoundedCornerShape(18.dp),
             offset = DpOffset(0.dp, 6.dp),
-            modifier = Modifier.widthIn(min = 260.dp),
+            // Roomy on near-square handheld screens, where a phone-width menu looked cramped.
+            modifier = Modifier.widthIn(min = 320.dp),
         ) {
             fun go(p: Page) {
                 open = false
@@ -313,8 +314,8 @@ private fun MenuEntry(
     val fg by animateColorAsState(if (selected) Ink.text else Ink.nav, label = "menu")
     DropdownMenuItem(
         text = {
-            Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                Text(title, style = Type.bodyMedium.copy(color = fg))
+            Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = Type.tab.copy(color = fg))
                 Text(detail, style = Type.small)
             }
         },
