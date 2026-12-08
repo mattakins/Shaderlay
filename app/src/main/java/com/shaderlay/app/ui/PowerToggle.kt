@@ -14,6 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -81,7 +82,10 @@ fun PowerToggle(on: Boolean, starting: Boolean, enabled: Boolean, compact: Boole
     // Lit in the launcher icon's color.
     val hue = AppIcon.current.collectAsStateWithLifecycle().value.hue
     val hueDim = lerp(Ink.ground, hue, 0.16f)
-    val track by animateColorAsState(if (lit) hueDim else Ink.raised, label = "track")
+    // The gray track stays in both states, so the switch keeps its size and place. Off, the
+    // whole switch is outlined in the icon's color, asking to be turned on; on, the lit screen
+    // inside says it all.
+    val outline by animateColorAsState(if (lit) hue.copy(alpha = 0f) else hue.copy(alpha = 0.8f), label = "outline")
     val rim by animateColorAsState(if (lit) hue.copy(alpha = 0.55f) else Ink.control, label = "rim")
     val dim by animateFloatAsState(if (enabled) 1f else 0.4f, label = "dim")
     val label = when {
@@ -89,9 +93,14 @@ fun PowerToggle(on: Boolean, starting: Boolean, enabled: Boolean, compact: Boole
         on -> "On"
         else -> "Off"
     }
+    val labelStyle = Type.bodyMedium
     Row(Modifier.alpha(dim), verticalAlignment = Alignment.CenterVertically) {
-        Crossfade(label, label = "power label") {
-            Text(it, style = Type.bodyMedium.copy(color = if (it == "Off") Ink.muted else Ink.text))
+        // Sized to the longest label and aligned to the switch, so changing it moves nothing.
+        Box(contentAlignment = Alignment.CenterEnd) {
+            Text("Starting", style = labelStyle, modifier = Modifier.alpha(0f))
+            Crossfade(label, label = "power label") {
+                Text(it, style = labelStyle.copy(color = if (it == "Off") Ink.muted else Ink.text))
+            }
         }
         Spacer(Modifier.width(12.dp))
         Box(
@@ -99,7 +108,8 @@ fun PowerToggle(on: Boolean, starting: Boolean, enabled: Boolean, compact: Boole
                 .size(if (compact) 64.dp else 78.dp, if (compact) 36.dp else 42.dp)
                 .focusRing()
                 .clip(Shapes.pill)
-                .background(track)
+                .background(Ink.raised)
+                .border(1.5.dp, outline, Shapes.pill)
                 .toggleable(value = lit, enabled = enabled, role = Role.Switch) {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     onToggle()
