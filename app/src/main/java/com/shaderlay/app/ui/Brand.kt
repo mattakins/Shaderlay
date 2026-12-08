@@ -255,14 +255,24 @@ private fun LogoMark(color: IconColor) {
  * apps it shades, the shader library, and the logo's own page (app icon and version).
  */
 @Composable
-internal fun LogoMenu(showName: Boolean, current: Page?, showTilt: Boolean, onPage: (Page) -> Unit) {
+internal fun LogoMenu(
+    showName: Boolean,
+    current: Page?,
+    showTilt: Boolean,
+    appsDetail: String,
+    onHome: () -> Unit,
+    onPage: (Page) -> Unit,
+) {
     val icon by AppIcon.current.collectAsStateWithLifecycle()
     var open by remember { mutableStateOf(false) }
     val turn by animateFloatAsState(if (open) 180f else 0f, label = "chevron")
     Box {
         Row(
             Modifier.focusRing().clip(Shapes.pill)
-                .clickable(onClickLabel = "Open menu") { open = true }
+                // On a page, the logo leads home, like a site's logo; at home it opens the menu.
+                .clickable(onClickLabel = if (current != null) "Home" else "Open menu") {
+                    if (current != null) onHome() else open = true
+                }
                 .height(52.dp).padding(start = 2.dp, end = if (showName) 12.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -287,6 +297,7 @@ internal fun LogoMenu(showName: Boolean, current: Page?, showTilt: Boolean, onPa
                 open = false
                 onPage(p)
             }
+            MenuEntry("Apps", appsDetail, current == Page.Apps) { go(Page.Apps) }
             MenuEntry("Placement", "Where the shaded image sits", current == Page.Placement) { go(Page.Placement) }
             if (showTilt) {
                 MenuEntry("Tilt", "How this shader follows the device", current == Page.Tilt) { go(Page.Tilt) }
@@ -314,7 +325,7 @@ private fun MenuEntry(
     val fg by animateColorAsState(if (selected) Ink.text else Ink.nav, label = "menu")
     DropdownMenuItem(
         text = {
-            Column(Modifier.padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.padding(vertical = 7.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(title, style = Type.tab.copy(color = fg))
                 Text(detail, style = Type.small)
             }

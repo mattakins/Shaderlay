@@ -182,7 +182,7 @@ fun ShaderlayScreen(
                 }
             }
             Column(Modifier.padding(horizontal = gutter)) {
-                TopBar(state, ready, compact = small, page = page) { page = it }
+                TopBar(state, ready, compact = small, page = page, onHome = { page = null }) { page = it }
                 if (wide) {
                     if (tab == TAB_NOW) tab = TAB_SHADERS
                     // A menu page is a view of its own and takes the whole width.
@@ -220,12 +220,22 @@ fun ShaderlayScreen(
 // ---- Shell ----
 
 @Composable
-private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean, page: Page?, onPage: (Page) -> Unit) {
+private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean, page: Page?, onHome: () -> Unit, onPage: (Page) -> Unit) {
     val context = LocalContext.current
+    val appsDetail = if (state.editingKey == ProfileStore.DEFAULT) {
+        "Where it shades"
+    } else {
+        "Editing ${appLabel(context, state.editingKey)}"
+    }
     Row(Modifier.fillMaxWidth().height(if (compact) 60.dp else 68.dp), verticalAlignment = Alignment.CenterVertically) {
-        LogoMenu(showName = !compact, current = page, showTilt = state.editingUsesSensors, onPage = onPage)
-        Spacer(Modifier.width(if (compact) 6.dp else 16.dp))
-        Box(Modifier.widthIn(max = if (compact) 150.dp else 280.dp)) { AppsButton(state, page == Page.Apps) { onPage(Page.Apps) } }
+        LogoMenu(
+            showName = !compact,
+            current = page,
+            showTilt = state.editingUsesSensors,
+            appsDetail = appsDetail,
+            onHome = onHome,
+            onPage = onPage,
+        )
         Spacer(Modifier.weight(1f))
         PowerToggle(on = state.running, starting = state.starting, enabled = ready && !state.starting, compact = compact) {
             if (state.running) CaptureService.stop(context) else ProjectionActivity.launch(context)
@@ -299,23 +309,6 @@ private fun isLaunchable(context: Context, pkg: String): Boolean =
     context.packageManager.getLaunchIntentForPackage(pkg) != null &&
         !pkg.contains("launcher") && pkg != context.packageName
 
-/**
- * Names whose settings are being edited (all apps, or one app with its own) and opens the
- * apps page, where both where it shades and each app's own settings live.
- */
-@Composable
-private fun AppsButton(state: SessionState, open: Boolean, onClick: () -> Unit) {
-    val context = LocalContext.current
-    val label = if (state.editingKey == ProfileStore.DEFAULT) "All apps" else appLabel(context, state.editingKey)
-    val bg by animateColorAsState(if (open) Ink.raised else Ink.surface, label = "appsbg")
-    Row(
-        Modifier.focusRing().clip(Shapes.pill).background(bg).clickable(onClickLabel = "Choose apps", onClick = onClick)
-            .height(40.dp).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, style = Type.bodyMedium.copy(color = Ink.nav), maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
 
 @Composable
 private fun PrimaryPill(text: String, enabled: Boolean = true, onClick: () -> Unit) {
@@ -493,12 +486,17 @@ private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: I
     Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         Column {
             Crossfade(name, label = "name") { Text(it, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            val context = LocalContext.current
             Text(
-                when {
-                    preset != null -> prettyCategory(preset)
-                    state.profile.preset == null -> "Pick one from the list"
-                    else -> "Preset file missing"
-                },
+                listOfNotNull(
+                    when {
+                        preset != null -> prettyCategory(preset)
+                        state.profile.preset == null -> "Pick one from the list"
+                        else -> "Preset file missing"
+                    },
+                    // With the All apps button gone, say here when one app's own settings are on show.
+                    if (state.editingKey != ProfileStore.DEFAULT) "${appLabel(context, state.editingKey)} only" else null,
+                ).joinToString(" · "),
                 style = Type.small,
             )
         }
