@@ -137,9 +137,9 @@ object Session {
         val mode = NeutralMode.of(settings.getString(KEY_NEUTRAL, null))
         motion.mode = mode
         // Carry apps switched off in older per-app profiles over to the rules, once.
-        val rules = Rules.load(settings) ?: Rules(
-            skipped = store.appKeys().filter { store.load(it)?.enabled == false }.toSet(),
-        ).also { it.save(settings) }
+        val rules = (
+            Rules.load(settings) ?: Rules(off = store.appKeys().filter { store.load(it)?.enabled == false }.toSet())
+            ).also { it.save(settings) }
         _state.update { it.copy(neutralMode = mode, rules = rules) }
         appPackage = context.packageName
         edit(ProfileStore.DEFAULT)
@@ -248,7 +248,8 @@ object Session {
     private fun updateShading() {
         val s = _state.value
         // Shaderlay's own screen is never shaded; its preview shows the shader instead.
-        val shading = s.running && s.overlayConnected && s.rules.shades(s.foregroundPackage) && !s.uiVisible
+        val shading = s.running && s.overlayConnected && !s.uiVisible &&
+            s.rules.shades(s.foregroundPackage) { AppKind.isGame(appContext, it) }
         if (shading != s.shading) {
             Log.i(TAG, "shading=$shading app=${s.foregroundPackage} profile=${s.profileKey}")
             _state.update { it.copy(shading = shading) }
@@ -381,8 +382,6 @@ object Session {
     }
 
     // ---- Rules ----
-
-    fun setOnlyPicked(only: Boolean) = updateRules { it.copy(onlyPicked = only) }
 
     fun setAppShaded(pkg: String, shaded: Boolean) = updateRules { it.with(pkg, shaded) }
 

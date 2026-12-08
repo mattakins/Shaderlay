@@ -2,7 +2,7 @@ package com.shaderlay.app.ui
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
+import com.shaderlay.app.core.AppKind
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -53,14 +53,6 @@ import kotlinx.coroutines.withContext
 
 private class InstalledApp(val pkg: String, val label: String, val icon: ImageBitmap?, val game: Boolean)
 
-/** Package name fragments of common emulators and frontends, which don't always say they're games. */
-private val EMULATORS = listOf(
-    "retroarch", "dolphin", "ppsspp", "duckstation", "aethersx2", "nethersx2", "citra", "lime3ds",
-    "azahar", "yuzu", "sudachi", "suyu", "eden", "mupen", "melonds", "drastic", "flycast", "redream",
-    "mame", "scummvm", "vita3k", "winlator", "mgba", "pizzaboy", "myboy", "snes9x", "nesoid", "beacon",
-    "daijisho", "esde", "es_de", "emulationstation", "pegasus", "lemuroid", "cemu", "gamehub", "skyline",
-)
-
 private fun loadApps(context: Context): List<InstalledApp> {
     val pm = context.packageManager
     val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
@@ -75,16 +67,16 @@ private fun loadApps(context: Context): List<InstalledApp> {
                 pkg = pkg,
                 label = info.loadLabel(pm).toString(),
                 icon = runCatching { info.loadIcon(pm).toBitmap(iconPx, iconPx).asImageBitmap() }.getOrNull(),
-                game = info.category == ApplicationInfo.CATEGORY_GAME || EMULATORS.any { it in pkg.lowercase() },
+                game = AppKind.isGame(info),
             )
         }
         .sortedBy { it.label.lowercase() }
 }
 
 /**
- * Which apps get shaded (every app minus some, or only the ones picked), and which apps have
- * their own shader settings. [onEditApp] leaves the page once an app's settings are chosen
- * for editing, so the shader list shows them.
+ * Which apps get shaded, and which have their own shader settings. Apps nobody has switched,
+ * including ones installed later, are on if they're games or emulators. [onEditApp] leaves
+ * the page once an app's settings are chosen for editing, so the shader list shows them.
  */
 @Composable
 fun RulesPane(state: SessionState, onEditApp: () -> Unit) {
@@ -106,12 +98,6 @@ fun RulesPane(state: SessionState, onEditApp: () -> Unit) {
 
     Column(Modifier.fillMaxSize()) {
         EditingNote(state, list)
-        Segments(
-            null,
-            listOf("all" to "Every app", "picked" to "Only apps I pick"),
-            if (rules.onlyPicked) "picked" else "all",
-        ) { Session.setOnlyPicked(it == "picked") }
-        Spacer(Modifier.height(12.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             // Applies to the apps listed, so a search narrows what it selects.
             QuietButton("Select all", enabled = shown.isNotEmpty()) { Session.setAppsShaded(shown.map { it.pkg }, true) }
@@ -128,11 +114,11 @@ fun RulesPane(state: SessionState, onEditApp: () -> Unit) {
         LazyColumn(Modifier.fillMaxSize()) {
             if (games.isNotEmpty()) {
                 item(key = "h:games") { GroupLabel("Games and emulators") }
-                items(games, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg), it.pkg in profiles, onEditApp) }
+                items(games, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg) { _ -> it.game }, it.pkg in profiles, onEditApp) }
             }
             if (others.isNotEmpty()) {
                 item(key = "h:others") { GroupLabel("Other apps") }
-                items(others, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg), it.pkg in profiles, onEditApp) }
+                items(others, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg) { _ -> it.game }, it.pkg in profiles, onEditApp) }
             }
             if (shown.isEmpty()) {
                 item { Text("No app matches “$query”.", style = Type.body.copy(color = Ink.muted), modifier = Modifier.padding(vertical = 16.dp)) }
