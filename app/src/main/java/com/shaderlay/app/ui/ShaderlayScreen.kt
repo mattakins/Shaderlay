@@ -112,7 +112,6 @@ internal enum class Page(val title: String) {
     Apps("Apps"),
     Placement("Placement"),
     Tilt("Tilt"),
-    Screenshots("Screenshots"),
     Library("Library"),
     About("Shaderlay"),
 }
@@ -189,7 +188,6 @@ fun ShaderlayScreen(
                                     Page.Apps -> RulesPane(state) { page = null }
                                     Page.Placement -> SettingsPage { PlacementSection(state) }
                                     Page.Tilt -> SettingsPage { TiltSection(state) }
-                                    Page.Screenshots -> SettingsPage { ScreenshotSection(state) }
                                     Page.Library -> LibraryPane(library, onImportFolder, messages)
                                     Page.About -> AboutPane()
                                 }
@@ -735,18 +733,6 @@ private fun OriginalSizePicker(current: IntArray?, onPick: (IntArray?) -> Unit) 
     }
 }
 
-@Composable
-private fun ScreenshotSection(state: SessionState) {
-    val context = LocalContext.current
-    fun send(action: String) = context.startService(Intent(context, OverlayService::class.java).setAction(action))
-    Section(null) {
-        Text(
-            "The usual screenshot buttons skip the shader. While playing, use the notification's Screenshot button.",
-            style = Type.body.copy(color = Ink.muted),
-        )
-        Row { SecondaryPill("Save the shaded image", enabled = state.running) { send(OverlayService.ACTION_SNAPSHOT) } }
-    }
-}
 
 // ---- Right column ----
 
