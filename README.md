@@ -12,9 +12,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/hero-pokemon.png" alt="A Pokémon battle on a Retroid Pocket 5, split down the middle: the plain game on the left, the same frame through the Sunlight Shimmer shader on the right" width="560">
+  <img src="docs/images/hero-pokemon.png" alt="A Pokémon battle on a Retroid Pocket 5, split down the middle: the plain game on the left, the same frame through the Sunlight Shimmer shader on the right" height="340">
+  <img src="docs/images/hero-windwaker.jpg" alt="The Wind Waker title screen in Dolphin on a Retroid Pocket 5, shown on a curved CRT tube inside a TV bezel by the Mega Bezel shader" height="340">
   <br>
-  <sub>Pokémon Polished Crystal on the Retroid Pocket 5. Left half: the emulator as is. Right half: through Shaderlay with Sunlight Shimmer, brightened to match for comparison.</sub>
+  <sub>Both on the Retroid Pocket 5. Left: Pokémon Polished Crystal, the emulator as is on the left half and Sunlight Shimmer on the right (brightened to match). Right: The Wind Waker in Dolphin through Mega Bezel's curved tube and bezel.</sub>
 </p>
 
 ## What it does
@@ -34,7 +35,9 @@ You pick a shader once, choose the apps to shade, and switch it on. Shaderlay ap
   - LCD grids and Game Boy, GBA, DS and 3DS looks.
   - [Pixel Transparency](https://github.com/mattakins/Pixel-Transparency) with Sunlight Shimmer, whose glare follows the tilt of your device.
   - Color correction and sharp pixel-art scaling.
-- **The full libretro library**: every slang preset, about 2,700, downloaded in one go (55 MB).
+- **The full libretro library**: every slang preset, about 2,700, downloaded in one go (55 MB). That includes full TV bezels like Mega Bezel and koko-aio, which work on 3D games too:
+
+  <img src="docs/images/windwaker-glass.jpg" alt="The Wind Waker title screen through Mega Bezel's Glass preset: a curved tube floating over a blurred glow of the game" width="460">
 - **Your own folders**: import any folder of `.slangp` presets, such as RetroArch's.
 - **Live preview**: see each shader on a test scene before it touches a game.
 - **Live parameters**: every shader setting as a slider or switch, saved per preset.
