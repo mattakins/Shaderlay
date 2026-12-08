@@ -195,6 +195,7 @@ fun SetupFlow(
                         progress = if (steps.size <= 1) 1f else index / steps.lastIndex.toFloat(),
                         showMark = steps[index] != SetupStep.Welcome,
                         icon = icon,
+                        compiling = state.loadingPreset,
                     )
                     AnimatedContent(
                         targetState = index,
@@ -231,10 +232,15 @@ fun SetupFlow(
 
 // ---- Frame ----
 
-/** The "S" (once past Welcome) and the thin progress bar beside it. */
+/**
+ * The "S" (once past Welcome) and the thin progress bar beside it. While a shader compiles, a
+ * segment sweeps along the bar's unfilled part, as the main screen's loading bar does.
+ */
 @Composable
-private fun SetupHeader(progress: Float, showMark: Boolean, icon: IconColor) {
+private fun SetupHeader(progress: Float, showMark: Boolean, icon: IconColor, compiling: Boolean) {
     val f by animateFloatAsState(progress, tween(800, easing = Motion.expo), label = "progress")
+    val sweepShown by animateFloatAsState(if (compiling) 1f else 0f, tween(if (compiling) 200 else 320), label = "sweep")
+    val x = if (sweepShown > 0f) compileSweep() else 0f
     val mark by animateFloatAsState(if (showMark) 1f else 0f, tween(360, easing = Motion.out), label = "mark")
     Row(
         Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 20.dp),
@@ -251,6 +257,17 @@ private fun SetupHeader(progress: Float, showMark: Boolean, icon: IconColor) {
         Canvas(Modifier.weight(1f).height(3.dp).clip(Shapes.pill).background(Ink.surface)) {
             // A sliver even at the start, so the bar reads as a bar.
             val w = size.width * f.coerceAtLeast(0.015f)
+            if (sweepShown > 0f) {
+                val rest = size.width - w
+                val seg = rest * 0.3f
+                val sx = (w + x * rest).coerceIn(w, size.width)
+                drawRoundRect(
+                    icon.hue.copy(alpha = 0.7f * sweepShown),
+                    topLeft = Offset(sx, 0f),
+                    size = Size(seg.coerceAtMost(size.width - sx), size.height),
+                    cornerRadius = CornerRadius(size.height / 2),
+                )
+            }
             drawRoundRect(icon.hue, size = Size(w, size.height), cornerRadius = CornerRadius(size.height / 2))
         }
     }
@@ -829,7 +846,7 @@ private fun PickShader(
     val continueFocus = remember { FocusRequester() }
     val picked = state.profile.preset
     val preview: @Composable (Modifier, Int) -> Unit = { m, max ->
-        ShaderPreview(max, m, active = true) { CompileOverlay(state) }
+        ShaderPreview(max, m, active = true)
     }
     StepPage(
         title = "Pick a shader",

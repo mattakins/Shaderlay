@@ -203,6 +203,8 @@ fun ShaderlayScreen(
                             }
                         }
                     }
+                    // Under the top bar, over everything else, so it shows on pages too.
+                    TopLoadBar(state.loadingPreset, Modifier.align(Alignment.TopCenter))
                 }
             }
         }
@@ -440,63 +442,6 @@ private fun prettyCategory(p: Preset): String {
     return if (p.source == Source.Bundled) c else "${p.source.label} · $c"
 }
 
-/**
- * Laid over the preview while a shader compiles: the preview dims and a bar in the icon's color
- * sweeps across it. It sits on top rather than taking space, so nothing around it moves.
- * Compiling has no measurable progress, so the bar sweeps; the line under it says how much work
- * it is and how long it's taken.
- */
-@Composable
-internal fun CompileOverlay(state: SessionState) {
-    val icon by AppIcon.current.collectAsStateWithLifecycle()
-    val shown by animateFloatAsState(if (state.loadingPreset) 1f else 0f, tween(260), label = "compiling")
-    if (shown == 0f) return
-    var seconds by remember(state.compileStartedAt) { mutableIntStateOf(0) }
-    LaunchedEffect(state.compileStartedAt, state.loadingPreset) {
-        while (state.loadingPreset) {
-            seconds = ((android.os.SystemClock.elapsedRealtime() - state.compileStartedAt) / 1000).toInt()
-            delay(250)
-        }
-    }
-    val sweep = androidx.compose.animation.core.rememberInfiniteTransition(label = "compile")
-    val x by sweep.animateFloat(
-        initialValue = -0.35f,
-        targetValue = 1f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable<Float>(
-            tween(1100, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        ),
-        label = "x",
-    )
-    Box(
-        Modifier.fillMaxSize().graphicsLayer { alpha = shown }.background(Ink.ground.copy(alpha = 0.62f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Canvas(Modifier.fillMaxWidth().height(5.dp).clip(Shapes.pill).background(Ink.raised)) {
-                val w = size.width * 0.35f
-                drawRoundRect(
-                    icon.hue,
-                    topLeft = Offset(x * size.width, 0f),
-                    size = Size(w, size.height),
-                    cornerRadius = CornerRadius(size.height / 2),
-                )
-            }
-            val passes = state.compilingPasses
-            Text(
-                buildString {
-                    append(if (passes > 0) "Compiling $passes pass${if (passes == 1) "" else "es"}" else "Compiling shader")
-                    if (seconds > 0) append(" · ${seconds}s")
-                },
-                style = Type.small.copy(color = Ink.text),
-            )
-        }
-    }
-}
-
 /** The screen's question: what is shading my games, and what does it look like? */
 @Composable
 private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: Int, previewActive: Boolean) {
@@ -506,20 +451,22 @@ private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: I
         Column {
             Crossfade(name, label = "name") { Text(it, style = Type.title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             val context = LocalContext.current
-            Text(
-                listOfNotNull(
-                    when {
-                        preset != null -> prettyCategory(preset)
-                        state.profile.preset == null -> "Pick one from the list"
-                        else -> "Preset file missing"
-                    },
-                    // With the All apps button gone, say here when one app's own settings are on show.
-                    if (state.editingKey != ProfileStore.DEFAULT) "${appLabel(context, state.editingKey)} only" else null,
-                ).joinToString(" · "),
-                style = Type.small,
-            )
+            // While it compiles, the line says how much work it is and how long it's taken; the
+            // bar across the top shows that it's happening.
+            val line = compileText(state) ?: listOfNotNull(
+                when {
+                    preset != null -> prettyCategory(preset)
+                    state.profile.preset == null -> "Pick one from the list"
+                    else -> "Preset file missing"
+                },
+                // With the All apps button gone, say here when one app's own settings are on show.
+                if (state.editingKey != ProfileStore.DEFAULT) "${appLabel(context, state.editingKey)} only" else null,
+            ).joinToString(" · ")
+            Crossfade(line.startsWith("Compiling"), label = "line") { compiling ->
+                Text(line, style = Type.small.copy(color = if (compiling) Ink.text else Ink.muted), maxLines = 1)
+            }
         }
-        ShaderPreview(previewMax, active = previewActive) { CompileOverlay(state) }
+        ShaderPreview(previewMax, active = previewActive)
         GameFacts(state)
         val err = state.startError ?: state.presetError ?: state.status?.error
         AnimatedVisibility(err != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
@@ -923,33 +870,59 @@ internal fun PresetList(
             item { Spacer(Modifier.height(16.dp)) }
         }
     }
-    // Over the top edge rather than above the list, so the list doesn't move while it compiles.
-    ThinCompileBar(state.loadingPreset, Modifier.align(Alignment.TopCenter).offset(y = (-6).dp))
     }
 }
 
-/** A thin sweeping bar in the icon's color, faded in while a shader compiles. Takes no space. */
+/** Where the compile sweep is, 0..1 across the bar; shared so every bar on screen moves together. */
 @Composable
-private fun ThinCompileBar(loading: Boolean, modifier: Modifier) {
-    val icon by AppIcon.current.collectAsStateWithLifecycle()
-    val shown by animateFloatAsState(if (loading) 1f else 0f, tween(260), label = "thin")
-    if (shown == 0f) return
-    val sweep = androidx.compose.animation.core.rememberInfiniteTransition(label = "thin")
+internal fun compileSweep(): Float {
+    val sweep = androidx.compose.animation.core.rememberInfiniteTransition(label = "sweep")
     val x by sweep.animateFloat(
-        initialValue = -0.35f,
+        initialValue = -0.3f,
         targetValue = 1f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable<Float>(
-            tween(1100, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-        ),
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable<Float>(tween(1100, easing = Motion.out)),
         label = "x",
     )
-    Canvas(modifier.fillMaxWidth().height(3.dp).graphicsLayer { alpha = shown }.clip(Shapes.pill)) {
+    return x
+}
+
+/**
+ * The loading bar across the top of the screen: a thin track with a segment in the icon's color
+ * sweeping along it while a shader compiles. Compiling reports no progress, so it sweeps rather
+ * than fills. It lies over the content and takes no space, so nothing moves when it appears.
+ */
+@Composable
+private fun TopLoadBar(loading: Boolean, modifier: Modifier) {
+    val icon by AppIcon.current.collectAsStateWithLifecycle()
+    val shown by animateFloatAsState(if (loading) 1f else 0f, tween(if (loading) 200 else 320), label = "load")
+    if (shown == 0f) return
+    val x = compileSweep()
+    Canvas(modifier.fillMaxWidth().height(3.dp).graphicsLayer { alpha = shown }.clip(Shapes.pill).background(Ink.surface)) {
+        val w = size.width * 0.3f
         drawRoundRect(
             icon.hue,
             topLeft = Offset(x * size.width, 0f),
-            size = Size(size.width * 0.35f, size.height),
+            size = Size(w, size.height),
             cornerRadius = CornerRadius(size.height / 2),
         )
+    }
+}
+
+/** "Compiling 12 passes · 3s" while a shader compiles, for the line under its name. */
+@Composable
+private fun compileText(state: SessionState): String? {
+    if (!state.loadingPreset) return null
+    var seconds by remember(state.compileStartedAt) { mutableIntStateOf(0) }
+    LaunchedEffect(state.compileStartedAt) {
+        while (true) {
+            seconds = ((android.os.SystemClock.elapsedRealtime() - state.compileStartedAt) / 1000).toInt()
+            delay(250)
+        }
+    }
+    val passes = state.compilingPasses
+    return buildString {
+        append(if (passes > 0) "Compiling $passes pass${if (passes == 1) "" else "es"}" else "Compiling")
+        if (seconds > 0) append(" · ${seconds}s")
     }
 }
 
