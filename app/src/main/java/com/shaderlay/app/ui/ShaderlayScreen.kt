@@ -315,6 +315,9 @@ private fun appLabel(context: Context, pkg: String): String = runCatching {
     pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
 }.getOrDefault(pkg)
 
+/** A count with thousands separators: "2,662". */
+private fun count(n: Int?): String = String.format(Locale.US, "%,d", n ?: 0)
+
 /** An app's name, looked up once per package rather than on every recomposition. */
 @Composable
 private fun rememberAppLabel(pkg: String): String {
@@ -1112,11 +1115,11 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
         Modifier.padding(horizontal = 12.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(28.dp),
     ) {
-        LibraryRow("Included", "${counts[Source.Bundled] ?: 0} presets picked for handhelds")
+        LibraryRow("Included", "${count(counts[Source.Bundled])} presets picked for handhelds")
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             LibraryRow(
                 "Full libretro library",
-                if (hasFull) "${counts[Source.Full] ?: 0} presets installed" else "About 2,600 presets · 55 MB download",
+                if (hasFull) "${count(counts[Source.Full])} presets installed" else "About 2,700 presets · 55 MB download",
             ) {
                 AnimatedVisibility(hasFull && !running, enter = fadeIn(), exit = fadeOut()) {
                     TextAction("Remove") { scope.launch { library.removeFull(); hasFull = false } }
@@ -1135,7 +1138,7 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
                 if (imported.isEmpty()) {
                     "Copy in a folder of .slangp presets, like RetroArch's shaders"
                 } else {
-                    "${counts[Source.Imported] ?: 0} presets from ${imported.size} folder${if (imported.size == 1) "" else "s"}"
+                    "${count(counts[Source.Imported])} presets from ${imported.size} folder${if (imported.size == 1) "" else "s"}"
                 },
             ) {
                 SecondaryPill("Import", onClick = onImportFolder)

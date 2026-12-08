@@ -770,7 +770,7 @@ private fun GetLibrary(download: FullDownload, library: ShaderLibrary, onLater: 
     StepPage(
         title = if (failed != null) "The download stopped" else "Getting the shader library",
         initialFocus = focus.takeIf { failed != null },
-        body = "About 2,600 RetroArch presets from libretro. It downloads once and works offline after.",
+        body = "About 2,700 RetroArch presets from libretro. It downloads once and works offline after.",
         actions = {
             LaterAction(onLater)
             // Focus waits on Retry; while downloading, the disabled button can't take it.
@@ -860,7 +860,7 @@ private fun PickShader(
         scroll = false,
         beside = wide,
         aside = if (wide) {
-            { preview(Modifier.rise(2), (height.value * 0.5f).toInt()) }
+            { preview(Modifier.rise(2), (height.value * 0.6f).toInt()) }
         } else {
             null
         },
