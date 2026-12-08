@@ -41,6 +41,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.lerp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.shaderlay.app.core.AppIcon
 
 /** Share of the power-on animation spent drawing the bright line before the picture opens. */
 private const val LINE = 0.3f
@@ -75,8 +78,11 @@ fun PowerToggle(on: Boolean, starting: Boolean, enabled: Boolean, compact: Boole
     } else {
         1f
     }
-    val track by animateColorAsState(if (lit) Ink.phosphorDim else Ink.raised, label = "track")
-    val rim by animateColorAsState(if (lit) Ink.phosphor.copy(alpha = 0.55f) else Ink.control, label = "rim")
+    // Lit in the launcher icon's color.
+    val hue = AppIcon.current.collectAsStateWithLifecycle().value.hue
+    val hueDim = lerp(Ink.ground, hue, 0.16f)
+    val track by animateColorAsState(if (lit) hueDim else Ink.raised, label = "track")
+    val rim by animateColorAsState(if (lit) hue.copy(alpha = 0.55f) else Ink.control, label = "rim")
     val dim by animateFloatAsState(if (enabled) 1f else 0.4f, label = "dim")
     val label = when {
         starting -> "Starting"
@@ -120,7 +126,7 @@ fun PowerToggle(on: Boolean, starting: Boolean, enabled: Boolean, compact: Boole
                     val h = (sh * open).coerceAtLeast(1.5.dp.toPx())
                     val alpha = flicker * (0.5f + 0.5f * line)
                     drawRoundRect(
-                        Ink.phosphor.copy(alpha = alpha),
+                        hue.copy(alpha = alpha),
                         Offset(sx + (sw - w) / 2, sy + (sh - h) / 2),
                         Size(w, h),
                         CornerRadius(minOf(h / 2, 4.dp.toPx())),
@@ -130,7 +136,7 @@ fun PowerToggle(on: Boolean, starting: Boolean, enabled: Boolean, compact: Boole
                         val step = 2.5.dp.toPx()
                         var ly = sy + (sh - h) / 2 + step / 2
                         while (ly < sy + (sh + h) / 2) {
-                            drawRect(Ink.phosphorDim.copy(alpha = 0.6f * open), Offset(sx + (sw - w) / 2, ly), Size(w, 1f))
+                            drawRect(hueDim.copy(alpha = 0.6f * open), Offset(sx + (sw - w) / 2, ly), Size(w, 1f))
                             ly += step
                         }
                     }

@@ -239,13 +239,13 @@ fun LogoTile(color: IconColor, size: Dp) {
 
 /** The "S" on its own, without the glass, in the chosen color. Cropped art, so nothing overflows. */
 @Composable
-private fun LogoMark(color: IconColor) {
+internal fun LogoMark(color: IconColor, height: Dp = 38.dp) {
     Crossfade(color, label = "mark") { c ->
         Image(
             painterResource(c.logoMark),
             contentDescription = null,
             contentScale = ContentScale.Fit,
-            modifier = Modifier.height(38.dp),
+            modifier = Modifier.height(height),
         )
     }
 }
@@ -304,7 +304,7 @@ internal fun LogoMenu(
             MenuEntry("Library", "Shader downloads and your folders", current == Page.Library) { go(Page.Library) }
             // The logo's own item, set apart on a darker step.
             Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 2.dp).clip(RoundedCornerShape(12.dp)).background(Ink.surface)) {
-                MenuEntry("Shaderlay", "App icon and version", current == Page.About, leading = { LogoTile(icon, 32.dp) }) {
+                MenuEntry("Shaderlay", "App icon, version and setup", current == Page.About, leading = { LogoTile(icon, 32.dp) }) {
                     go(Page.About)
                 }
             }

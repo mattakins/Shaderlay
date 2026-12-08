@@ -23,11 +23,13 @@ enum class IconColor(
     @DrawableRes val logoForeground: Int,
     /** The "S" alone, cropped to its own bounds. */
     @DrawableRes val logoMark: Int,
+    /** The full "Shaderlay" script. */
+    @DrawableRes val wordmark: Int,
 ) {
-    Green("green", "Green", "P1", "IconGreen", Color(0xFF5CF08A), R.drawable.logo_green_background, R.drawable.logo_green_foreground, R.drawable.logo_green_mark),
-    Amber("amber", "Amber", "P3", "IconAmber", Color(0xFFFFB347), R.drawable.logo_amber_background, R.drawable.logo_amber_foreground, R.drawable.logo_amber_mark),
-    White("white", "White", "P4", "IconWhite", Color(0xFFE8ECF2), R.drawable.logo_white_background, R.drawable.logo_white_foreground, R.drawable.logo_white_mark),
-    Cyan("cyan", "Cyan", null, "IconCyan", Color(0xFF5CE1F0), R.drawable.logo_cyan_background, R.drawable.logo_cyan_foreground, R.drawable.logo_cyan_mark);
+    Green("green", "Green", "P1", "IconGreen", Color(0xFF5CF08A), R.drawable.logo_green_background, R.drawable.logo_green_foreground, R.drawable.logo_green_mark, R.drawable.logo_green_wordmark),
+    Amber("amber", "Amber", "P3", "IconAmber", Color(0xFFFFB347), R.drawable.logo_amber_background, R.drawable.logo_amber_foreground, R.drawable.logo_amber_mark, R.drawable.logo_amber_wordmark),
+    White("white", "White", "P4", "IconWhite", Color(0xFFE8ECF2), R.drawable.logo_white_background, R.drawable.logo_white_foreground, R.drawable.logo_white_mark, R.drawable.logo_white_wordmark),
+    Cyan("cyan", "Cyan", null, "IconCyan", Color(0xFF5CE1F0), R.drawable.logo_cyan_background, R.drawable.logo_cyan_foreground, R.drawable.logo_cyan_mark, R.drawable.logo_cyan_wordmark);
 
     fun component(context: Context) = ComponentName(context.packageName, "com.shaderlay.app.$alias")
 

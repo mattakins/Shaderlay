@@ -12,6 +12,12 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
@@ -92,6 +98,7 @@ import com.shaderlay.app.core.SessionState
 import com.shaderlay.app.core.ShaderParam
 import com.shaderlay.app.service.CaptureService
 import com.shaderlay.app.service.OverlayService
+import com.shaderlay.app.shaders.FullDownload
 import com.shaderlay.app.shaders.Preset
 import com.shaderlay.app.shaders.ShaderLibrary
 import com.shaderlay.app.shaders.Source
@@ -119,14 +126,15 @@ internal enum class Page(val title: String) {
 @Composable
 fun ShaderlayScreen(
     library: ShaderLibrary,
-    accessibilityOn: MutableStateFlow<Boolean>,
+    accessibilityOn: StateFlow<Boolean>,
+    notificationsOn: StateFlow<Boolean>,
     messages: MutableStateFlow<String?>,
-    onOpenAccessibility: () -> Unit,
-    onOpenAppInfo: () -> Unit,
     onImportFolder: () -> Unit,
+    onRunSetup: (SetupMode) -> Unit,
 ) {
     val state by Session.state.collectAsStateWithLifecycle()
     val a11y by accessibilityOn.collectAsStateWithLifecycle()
+    val notifs by notificationsOn.collectAsStateWithLifecycle()
     val message by messages.collectAsStateWithLifecycle()
     val presets by library.presets.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableStateOf(TAB_SHADERS) }
@@ -151,7 +159,7 @@ fun ShaderlayScreen(
             val ready = Session.deviceSupported && (a11y || state.overlayConnected)
             // The preview pauses while a page covers it.
             val overview: @Composable (Modifier) -> Unit = { m ->
-                Overview(m, state, presets, a11y, previewMax, page == null, onOpenAccessibility, onOpenAppInfo)
+                Overview(m, state, presets, a11y, notifs, previewMax, page == null) { onRunSetup(SetupMode.Finish) }
             }
             // A tilt page left open after switching to a shader without tilt has nothing to show.
             if (page == Page.Tilt && !state.editingUsesSensors) page = null
@@ -185,11 +193,12 @@ fun ShaderlayScreen(
                         Box(Modifier.fillMaxSize().background(Ink.ground).pointerInput(Unit) {}) {
                             PageView(p, onBack = { page = null }) {
                                 when (p) {
-                                    Page.Apps -> RulesPane(state) { page = null }
+                                    Page.Apps -> RulesPane(state, onEditApp = { page = null })
                                     Page.Placement -> SettingsPage { PlacementSection(state) }
                                     Page.Tilt -> SettingsPage { TiltSection(state) }
                                     Page.Library -> LibraryPane(library, onImportFolder, messages)
-                                    Page.About -> AboutPane()
+                                    // Setup replaces this screen; it comes back home, not to this page.
+                                    Page.About -> AboutPane { onRunSetup(SetupMode.Again) }
                                 }
                             }
                         }
@@ -274,7 +283,7 @@ private fun SettingsPage(content: @Composable ColumnScope.() -> Unit) {
 
 /** The logo's page: the tilt logo, the version, and the launcher icon color. */
 @Composable
-private fun AboutPane() {
+private fun AboutPane(onRunSetup: () -> Unit) {
     val context = LocalContext.current
     val icon by AppIcon.current.collectAsStateWithLifecycle()
     val version = remember {
@@ -292,6 +301,10 @@ private fun AboutPane() {
             }
         }
         Section("App icon") { AppIconSetting() }
+        Section("Setup") {
+            Text("Walk through permissions, apps and the shader library again.", style = Type.body.copy(color = Ink.muted))
+            Box { SecondaryPill("Run setup again", onClick = onRunSetup) }
+        }
     }
 }
 
@@ -305,37 +318,49 @@ private fun isLaunchable(context: Context, pkg: String): Boolean =
         !pkg.contains("launcher") && pkg != context.packageName
 
 
+/** Scales down a little under the finger or the A button, and springs back on release. */
 @Composable
-private fun PrimaryPill(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+private fun Modifier.pressable(interaction: MutableInteractionSource): Modifier {
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.96f else 1f, tween(if (pressed) 100 else 220, easing = Motion.out), label = "press")
+    return graphicsLayer { scaleX = scale; scaleY = scale }
+}
+
+@Composable
+internal fun PrimaryPill(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val bg by animateColorAsState(if (enabled) Ink.text else Ink.raised, label = "pbg")
     val fg by animateColorAsState(if (enabled) Ink.ground else Ink.faint, label = "pfg")
+    val interaction = remember { MutableInteractionSource() }
     Box(
-        Modifier.focusRing().clip(Shapes.pill).background(bg)
-            .clickable(enabled = enabled, onClick = onClick)
-            .height(42.dp).padding(horizontal = 22.dp),
+        // The press scale and the focus ring are the feedback; a ripple would gray the white pill.
+        modifier.pressable(interaction).focusRing().clip(Shapes.pill).background(bg)
+            .clickable(interaction, null, enabled = enabled, onClick = onClick)
+            .height(44.dp).padding(horizontal = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Crossfade(text, label = "ptext") { Text(it, style = Type.bodyMedium.copy(color = fg)) }
+        Crossfade(text, label = "ptext") { Text(it, style = Type.bodyMedium.copy(color = fg), maxLines = 1) }
     }
 }
 
 @Composable
-private fun SecondaryPill(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun SecondaryPill(text: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
-        Modifier.focusRing().clip(Shapes.pill).background(Ink.raised)
-            .clickable(enabled = enabled, onClick = onClick)
+        Modifier.pressable(interaction).focusRing().clip(Shapes.pill).background(Ink.raised)
+            .clickable(interaction, LocalIndication.current, enabled = enabled, onClick = onClick)
             .height(42.dp).padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, style = Type.bodyMedium.copy(color = if (enabled) Ink.text else Ink.faint))
+        Text(text, style = Type.bodyMedium.copy(color = if (enabled) Ink.text else Ink.faint), maxLines = 1)
     }
 }
 
 @Composable
-private fun TextAction(text: String, color: Color = Ink.muted, onClick: () -> Unit) {
+internal fun TextAction(text: String, color: Color = Ink.muted, onClick: () -> Unit) {
     Text(
         text,
         style = Type.bodyMedium.copy(color = color),
+        maxLines = 1,
         modifier = Modifier.focusRing().clip(Shapes.pill).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 10.dp),
     )
 }
@@ -357,10 +382,10 @@ private fun Overview(
     state: SessionState,
     presets: List<Preset>,
     a11y: Boolean,
+    notifs: Boolean,
     previewMax: Int,
     previewActive: Boolean,
-    onOpenAccessibility: () -> Unit,
-    onOpenAppInfo: () -> Unit,
+    onFinishSetup: () -> Unit,
 ) {
     Column(
         modifier.verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = 28.dp),
@@ -375,29 +400,27 @@ private fun Overview(
                 )
             }
         }
-        SetupSection(Session.deviceSupported && !a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
+        val missing = listOfNotNull(
+            if (!a11y && !state.overlayConnected) "Accessibility is off, so Shaderlay can't draw over games." else null,
+            if (!notifs) "Notifications are off, so there's no Screenshot or Stop while you play." else null,
+        )
+        FinishSetupCard(Session.deviceSupported && missing.isNotEmpty(), missing, onFinishSetup)
         NowShading(state, presets, previewMax, previewActive)
     }
 }
 
+/** Steps that came undone after setup (an update or force-stop turns Accessibility off). */
 @Composable
-private fun SetupSection(visible: Boolean, onOpenAccessibility: () -> Unit, onOpenAppInfo: () -> Unit) {
-    AnimatedVisibility(visible, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-        val icon by AppIcon.current.collectAsStateWithLifecycle()
-        Section(null) {
-            TiltLogo(icon, 132.dp)
-        }
-    }
-    AnimatedVisibility(visible, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-        Section("Turn on Shaderlay in Accessibility") {
-            Text(
-                "It draws the shader above your games and lets touches through. Shaderlay doesn't read the screen's text or your input.",
-                style = Type.body.copy(color = Ink.muted),
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                PrimaryPill("Open Accessibility", onClick = onOpenAccessibility)
-                TextAction("Toggle grayed out?", onClick = onOpenAppInfo)
-            }
+private fun FinishSetupCard(visible: Boolean, missing: List<String>, onFinish: () -> Unit) {
+    AnimatedVisibility(visible, enter = expandVertically(tween(360, easing = Motion.expo)) + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+        Column(
+            Modifier.fillMaxWidth().clip(Shapes.card).background(Ink.surface).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Finish setup", style = Type.section)
+            missing.forEach { Text(it, style = Type.body.copy(color = Ink.muted)) }
+            Spacer(Modifier.height(4.dp))
+            Box { PrimaryPill("Finish setup", onClick = onFinish) }
         }
     }
 }
@@ -424,7 +447,7 @@ private fun prettyCategory(p: Preset): String {
  * it is and how long it's taken.
  */
 @Composable
-private fun CompileOverlay(state: SessionState) {
+internal fun CompileOverlay(state: SessionState) {
     val icon by AppIcon.current.collectAsStateWithLifecycle()
     val shown by animateFloatAsState(if (state.loadingPreset) 1f else 0f, tween(260), label = "compiling")
     if (shown == 0f) return
@@ -814,7 +837,14 @@ private fun topFolder(p: Preset) = p.category.substringBefore('/')
 private fun subFolder(p: Preset) = p.category.substringAfter('/', "").substringBefore('/')
 
 @Composable
-private fun PresetList(state: SessionState, library: ShaderLibrary) {
+internal fun PresetList(
+    state: SessionState,
+    library: ShaderLibrary,
+    /** The "None" row; setup leaves it out, since it asks for a shader. */
+    showNone: Boolean = true,
+    /** Where D-pad right goes from a shader row, so the list can be left without crossing it. */
+    exitRight: FocusRequester? = null,
+) {
     val presets by library.presets.collectAsStateWithLifecycle()
     var query by rememberSaveable { mutableStateOf("") }
     var folder by rememberSaveable { mutableStateOf<String?>(null) }
@@ -871,8 +901,10 @@ private fun PresetList(state: SessionState, library: ShaderLibrary) {
         SearchField(query, "Search ${filtered.size} shaders") { query = it }
         Spacer(Modifier.height(6.dp))
         LazyColumn(Modifier.fillMaxSize()) {
-            item(key = "none") {
-                PresetRow("None", "The game as it is", selected == null) { Session.selectPreset(null) }
+            if (showNone) {
+                item(key = "none") {
+                    PresetRow("None", "The game as it is", selected == null, exitRight) { Session.selectPreset(null) }
+                }
             }
             items(
                 rows,
@@ -880,7 +912,7 @@ private fun PresetList(state: SessionState, library: ShaderLibrary) {
                 contentType = { if (it is Preset) 1 else 0 },
             ) { row ->
                 if (row is Preset) {
-                    PresetRow(row.name, null, selected == row.path) { Session.selectPreset(row.path) }
+                    PresetRow(row.name, null, selected == row.path, exitRight) { Session.selectPreset(row.path) }
                 } else {
                     Text(row as String, style = Type.small, modifier = Modifier.padding(start = 12.dp, top = 18.dp, bottom = 4.dp))
                 }
@@ -940,10 +972,13 @@ internal fun SearchField(value: String, placeholder: String, onChange: (String) 
 }
 
 @Composable
-private fun PresetRow(name: String, detail: String?, selected: Boolean, onClick: () -> Unit) {
+private fun PresetRow(name: String, detail: String?, selected: Boolean, exitRight: FocusRequester?, onClick: () -> Unit) {
     val bg by animateColorAsState(if (selected) Ink.surface else Color.Transparent, label = "row")
+    val hue = AppIcon.current.collectAsStateWithLifecycle().value.hue
     Row(
-        Modifier.fillMaxWidth().focusRing(Shapes.inner).clip(Shapes.inner).background(bg).clickable(onClick = onClick)
+        Modifier.fillMaxWidth()
+            .then(if (exitRight != null) Modifier.focusProperties { right = exitRight } else Modifier)
+            .focusRing(Shapes.inner).clip(Shapes.inner).background(bg).clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -952,7 +987,7 @@ private fun PresetRow(name: String, detail: String?, selected: Boolean, onClick:
             if (detail != null) Text(detail, style = Type.small)
         }
         AnimatedVisibility(selected, enter = fadeIn(), exit = fadeOut()) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(Ink.phosphor))
+            Box(Modifier.size(8.dp).clip(CircleShape).background(hue))
         }
     }
 }
@@ -1070,11 +1105,15 @@ private fun formatValue(v: Float, step: Float): String {
 @Composable
 private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, messages: MutableStateFlow<String?>) {
     val scope = rememberCoroutineScope()
-    var progress by remember { mutableStateOf<Pair<Long, Long>?>(null) }
-    var hasFull by remember { mutableStateOf(library.hasFullLibrary) }
+    val download by library.download.collectAsStateWithLifecycle()
+    val running = download is FullDownload.Running
     var imported by remember { mutableStateOf(library.importedFolders()) }
     val presets by library.presets.collectAsStateWithLifecycle()
-    LaunchedEffect(presets) { imported = library.importedFolders() }
+    var hasFull by remember { mutableStateOf(library.hasFullLibrary) }
+    LaunchedEffect(presets, download) {
+        imported = library.importedFolders()
+        hasFull = library.hasFullLibrary
+    }
     val counts = presets.groupingBy { it.source }.eachCount()
 
     Column(
@@ -1087,29 +1126,13 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
                 "Full libretro library",
                 if (hasFull) "${counts[Source.Full] ?: 0} presets installed" else "About 2,600 presets · 55 MB download",
             ) {
-                if (hasFull && progress == null) TextAction("Remove") { scope.launch { library.removeFull(); hasFull = false } }
-                SecondaryPill(if (hasFull) "Update" else "Download", enabled = progress == null) {
-                    progress = 0L to -1L
-                    scope.launch {
-                        val err = library.downloadFull { r, t -> progress = r to t }
-                        progress = null
-                        hasFull = library.hasFullLibrary
-                        messages.value = err ?: "Full library installed"
-                    }
+                if (hasFull && !running) TextAction("Remove") { scope.launch { library.removeFull(); hasFull = false } }
+                SecondaryPill(if (hasFull) "Update" else "Download", enabled = !running) {
+                    library.startFullDownload { err -> messages.value = err ?: "Full library installed" }
                 }
             }
-            AnimatedVisibility(progress != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-                val (read, total) = progress ?: (0L to -1L)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val frac by animateFloatAsState(if (total > 0) read.toFloat() / total else 0f, label = "dl")
-                    Box(Modifier.fillMaxWidth().height(4.dp).clip(Shapes.pill).background(Ink.raised)) {
-                        Box(Modifier.fillMaxWidth(if (total > 0) frac else 0.08f).height(4.dp).background(Ink.text))
-                    }
-                    Text(
-                        if (total > 0) "${read / 1_000_000} of ${total / 1_000_000} MB" else "${read / 1_000_000} MB downloaded",
-                        style = Type.figure.copy(color = Ink.muted),
-                    )
-                }
+            AnimatedVisibility(running, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                (download as? FullDownload.Running)?.let { DownloadBar(it) }
             }
         }
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

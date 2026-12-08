@@ -2,7 +2,9 @@ package com.shaderlay.app.ui
 
 import android.content.Context
 import android.content.Intent
+import com.shaderlay.app.core.AppIcon
 import com.shaderlay.app.core.AppKind
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -79,12 +81,24 @@ private fun loadApps(context: Context): List<InstalledApp> {
  * the page once an app's settings are chosen for editing, so the shader list shows them.
  */
 @Composable
-fun RulesPane(state: SessionState, onEditApp: () -> Unit) {
+fun RulesPane(
+    state: SessionState,
+    onEditApp: () -> Unit,
+    /** Offer per-app shader settings on each row; setup leaves them out. */
+    perAppSettings: Boolean = true,
+    /** Told how many installed apps are set to shade, whenever that changes. */
+    onShadedCount: ((Int) -> Unit)? = null,
+) {
     val context = LocalContext.current
     var apps by remember { mutableStateOf<List<InstalledApp>?>(null) }
     LaunchedEffect(Unit) { apps = withContext(Dispatchers.IO) { loadApps(context) } }
     var query by remember { mutableStateOf("") }
     val rules = state.rules
+    if (onShadedCount != null) {
+        LaunchedEffect(apps, rules) {
+            apps?.let { list -> onShadedCount(list.count { a -> rules.shades(a.pkg) { _ -> a.game } }) }
+        }
+    }
     val profiles = remember(state.editingKey, state.profile) { Session.appProfiles().toSet() }
     val list = apps
     val q = query.trim().lowercase()
@@ -114,11 +128,11 @@ fun RulesPane(state: SessionState, onEditApp: () -> Unit) {
         LazyColumn(Modifier.fillMaxSize()) {
             if (games.isNotEmpty()) {
                 item(key = "h:games") { GroupLabel("Games and emulators") }
-                items(games, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg) { _ -> it.game }, it.pkg in profiles, onEditApp) }
+                items(games, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg) { _ -> it.game }, it.pkg in profiles, perAppSettings, onEditApp) }
             }
             if (others.isNotEmpty()) {
                 item(key = "h:others") { GroupLabel("Other apps") }
-                items(others, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg) { _ -> it.game }, it.pkg in profiles, onEditApp) }
+                items(others, key = { it.pkg }) { AppRow(it, rules.shades(it.pkg) { _ -> it.game }, it.pkg in profiles, perAppSettings, onEditApp) }
             }
             if (shown.isEmpty()) {
                 item { Text("No app matches “$query”.", style = Type.body.copy(color = Ink.muted), modifier = Modifier.padding(vertical = 16.dp)) }
@@ -159,8 +173,9 @@ private fun QuietButton(text: String, enabled: Boolean = true, onClick: () -> Un
 }
 
 @Composable
-private fun AppRow(app: InstalledApp, shaded: Boolean, ownSettings: Boolean, onEditApp: () -> Unit) {
+private fun AppRow(app: InstalledApp, shaded: Boolean, ownSettings: Boolean, perAppSettings: Boolean, onEditApp: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
+    val hue = AppIcon.current.collectAsStateWithLifecycle().value.hue
     Row(
         Modifier.fillMaxWidth().focusRing(Shapes.inner).clip(Shapes.inner)
             .clickable { Session.setAppShaded(app.pkg, !shaded) }
@@ -176,7 +191,7 @@ private fun AppRow(app: InstalledApp, shaded: Boolean, ownSettings: Boolean, onE
             if (ownSettings) Text("Own shader settings", style = Type.small)
         }
         // Per-app shader settings: start, edit or remove them.
-        Box {
+        if (perAppSettings) Box {
             Box(
                 Modifier.size(40.dp).focusRing().clip(Shapes.pill)
                     .clickable(onClickLabel = "Shader settings for ${app.label}") { menu = true },
@@ -211,8 +226,8 @@ private fun AppRow(app: InstalledApp, shaded: Boolean, ownSettings: Boolean, onE
             onCheckedChange = { Session.setAppShaded(app.pkg, it) },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Ink.ground,
-                checkedTrackColor = Ink.phosphor,
-                checkedBorderColor = Ink.phosphor,
+                checkedTrackColor = hue,
+                checkedBorderColor = hue,
                 uncheckedThumbColor = Ink.faint,
                 uncheckedTrackColor = Ink.ground,
                 uncheckedBorderColor = Ink.control,

@@ -1,6 +1,11 @@
 package com.shaderlay.app.ui
 
+import android.content.Context
+import android.provider.Settings
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.border
+import androidx.compose.runtime.collectAsState
+import com.shaderlay.app.core.AppIcon
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -101,10 +106,27 @@ fun ShaderlayTheme(content: @Composable () -> Unit) {
     )
 }
 
-/** A visible ring when a control has controller or keyboard focus. */
+/** Easing curves. Entrances use [out] or [expo]; nothing overshoots. */
+object Motion {
+    /** Entrances and moves under ~600 ms. */
+    val out = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
+    /** Long reveals: the wordmark, a step arriving, a bar filling. */
+    val expo = CubicBezierEasing(0.16f, 1f, 0.3f, 1f)
+
+    /** Something leaving for good; short. */
+    val exit = CubicBezierEasing(0.55f, 0.055f, 0.675f, 0.19f)
+
+    /** Whether the system lets apps animate ("Remove animations" off, duration scale above 0). */
+    fun enabled(context: Context): Boolean =
+        Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
+}
+
+/** A visible ring in the icon's color when a control has controller or keyboard focus. */
 fun Modifier.focusRing(shape: Shape = Shapes.pill): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
+    val hue by AppIcon.current.collectAsState()
     this
         .onFocusChanged { focused = it.isFocused }
-        .then(if (focused) Modifier.border(2.dp, Ink.text, shape) else Modifier)
+        .then(if (focused) Modifier.border(2.dp, hue.hue, shape) else Modifier)
 }

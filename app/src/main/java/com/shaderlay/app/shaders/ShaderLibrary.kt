@@ -4,7 +4,10 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,8 +27,30 @@ data class Preset(
     val source: Source,
 )
 
+/** The full library download, shared by setup and the Library page. */
+sealed interface FullDownload {
+    data object Idle : FullDownload
+
+    /** [total] is the server's size, or an estimate when it sends none ([estimated]). */
+    data class Running(
+        val read: Long,
+        val total: Long,
+        val estimated: Boolean,
+        /** Presets unpacked so far; the archive unpacks as it arrives. */
+        val presets: Int = 0,
+    ) : FullDownload {
+        /** 0..1; an estimate never shows as finished before it is. */
+        val fraction: Float get() = (read.toFloat() / total).coerceIn(0f, if (estimated) 0.98f else 1f)
+    }
+
+    data class Failed(val error: String) : FullDownload
+}
+
 /** Finds presets on disk, and installs the bundled set, the full library, and imported folders. */
 class ShaderLibrary(private val context: Context) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val _download = MutableStateFlow<FullDownload>(FullDownload.Idle)
+    val download: StateFlow<FullDownload> = _download.asStateFlow()
     private val root = File(context.filesDir, "shaders")
     private val bundledDir = File(root, "bundled")
     private val fullDir = File(root, "full")
@@ -81,8 +106,36 @@ class ShaderLibrary(private val context: Context) {
         _presets.value = list.sortedWith(compareBy({ it.source }, { it.category }, { it.name }))
     }
 
+    /**
+     * Download the full library in the background, unless a download is already running. It
+     * outlives the screen that started it; watch [download]. Calls [done] with an error or null.
+     */
+    fun startFullDownload(done: (String?) -> Unit = {}) {
+        if (_download.value is FullDownload.Running) return
+        _download.value = FullDownload.Running(0, ESTIMATED_BYTES, estimated = true)
+        scope.launch {
+            var shown = 0L
+            var found = 0
+            val err = downloadFull(onPreset = { found++ }) { read, total ->
+                // Every read is a few KB; the bar only needs a step every quarter megabyte.
+                if (read - shown >= 256_000) {
+                    shown = read
+                    val known = total > 0
+                    _download.value = FullDownload.Running(read, if (known) total else maxOf(ESTIMATED_BYTES, read), !known, found)
+                }
+            }
+            _download.value = if (err == null) FullDownload.Idle else FullDownload.Failed(err)
+            done(err)
+        }
+    }
+
     /** Download the full libretro slang-shaders library. [progress] gets bytes downloaded. */
-    suspend fun downloadFull(url: String = REPO_ZIP, progress: (Long, Long) -> Unit): String? = withContext(Dispatchers.IO) {
+    suspend fun downloadFull(
+        url: String = REPO_ZIP,
+        /** Called for each preset unpacked. */
+        onPreset: () -> Unit = {},
+        progress: (Long, Long) -> Unit,
+    ): String? = withContext(Dispatchers.IO) {
         val tmp = File(root, "full.tmp")
         tmp.deleteRecursively()
         tmp.mkdirs()
@@ -110,6 +163,7 @@ class ShaderLibrary(private val context: Context) {
                     if (e.isDirectory) out.mkdirs() else {
                         out.parentFile?.mkdirs()
                         out.outputStream().use { zip.copyTo(it) }
+                        if (out.extension == "slangp") onPreset()
                     }
                 }
             }
@@ -118,6 +172,9 @@ class ShaderLibrary(private val context: Context) {
             if (!tmp.renameTo(fullDir)) return@withContext "Couldn't install the library"
             rescan()
             null
+        } catch (e: java.net.UnknownHostException) {
+            Log.e(TAG, "download", e)
+            "No internet connection. Connect to Wi-Fi, then retry."
         } catch (e: Exception) {
             Log.e(TAG, "download", e)
             "Download failed: ${e.message}"
@@ -194,6 +251,8 @@ class ShaderLibrary(private val context: Context) {
 
         /** Files a slang preset can reference: presets, shader sources, includes, LUT images. */
         private val SHADER_FILES = setOf("slangp", "slang", "inc", "h", "glsl", "png", "jpg", "jpeg", "bmp", "tga")
-        const val REPO_ZIP = "https://github.com/libretro/slang-shaders/archive/refs/heads/master.zip"
+        /** GitHub sends the archive without a length; it was 54.7 MB in December 2026. */
+        private const val ESTIMATED_BYTES = 55_000_000L
+        const val REPO_ZIP ="https://github.com/libretro/slang-shaders/archive/refs/heads/master.zip"
     }
 }
