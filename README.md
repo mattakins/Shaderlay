@@ -16,8 +16,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/hero-pokemon.png" alt="A Pokémon battle on a Retroid Pocket 5, split on the diagonal: the same frame through the Sunlight Shimmer shader above, the plain game below" height="340">
-  <img src="docs/images/hero-windwaker.jpg" alt="The Wind Waker title screen in Dolphin on a Retroid Pocket 5, split on the diagonal: a curved CRT tube in a TV bezel from the Mega Bezel shader above, the plain game below" height="340">
+  <img src="docs/images/hero.webp" alt="Two games on a Retroid Pocket 5, each split on the diagonal with the shader above and the plain game below. Left: a Pokémon battle through the Sunlight Shimmer shader. Right: The Wind Waker's title screen in Dolphin on a curved CRT tube in a TV bezel from the Mega Bezel shader." width="100%">
   <br>
   <sub>Both on the Retroid Pocket 5, split on the diagonal: through Shaderlay above it, the emulator as is below (the shaded side brightened to match). Left: Pokémon Polished Crystal with Sunlight Shimmer. Right: The Wind Waker in Dolphin with Mega Bezel's curved tube and bezel.</sub>
 </p>
