@@ -9,6 +9,9 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
@@ -104,7 +107,7 @@ private const val TAB_PARAMS = "Parameters"
 
 /** Views opened from the logo menu, each with its own page and a way back. */
 internal enum class Page(val title: String) {
-    Apps("Apps"),
+    Apps("Where it shades"),
     Placement("Placement"),
     Tilt("Tilt"),
     Screenshots("Screenshots"),
@@ -143,7 +146,7 @@ fun ShaderlayScreen(
             val wide = maxWidth >= 600.dp && maxWidth >= maxHeight
             val small = maxWidth < 480.dp
             val gutter = if (wide) 28.dp else 18.dp
-            val previewMax = (maxHeight.value * if (wide) 0.8f else 0.6f).roundToInt()
+            val previewMax = (maxHeight.value * if (wide) 0.8f else 0.68f).roundToInt()
             val ready = Session.deviceSupported && (a11y || state.overlayConnected)
             val overview: @Composable (Modifier) -> Unit = { m ->
                 Overview(m, state, presets, a11y, previewMax, onOpenAccessibility, onOpenAppInfo)
@@ -189,8 +192,8 @@ fun ShaderlayScreen(
                         } else {
                             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                                 // The preview gets the larger share: it's what the screen is for.
-                                overview(Modifier.weight(0.56f).fillMaxHeight())
-                                browser(Modifier.weight(0.44f).fillMaxHeight(), listOf(TAB_SHADERS, TAB_PARAMS), null)
+                                overview(Modifier.weight(0.6f).fillMaxHeight())
+                                browser(Modifier.weight(0.4f).fillMaxHeight(), listOf(TAB_SHADERS, TAB_PARAMS), null)
                             }
                         }
                     }
@@ -222,7 +225,7 @@ private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean, page: 
     Row(Modifier.fillMaxWidth().height(if (compact) 60.dp else 68.dp), verticalAlignment = Alignment.CenterVertically) {
         LogoMenu(showName = !compact, current = page, showTilt = state.editingUsesSensors, onPage = onPage)
         Spacer(Modifier.width(if (compact) 6.dp else 16.dp))
-        Box(Modifier.widthIn(max = if (compact) 150.dp else 280.dp)) { ProfileSwitcher(state) }
+        Box(Modifier.widthIn(max = if (compact) 150.dp else 280.dp)) { ProfileSwitcher(state) { onPage(Page.Apps) } }
         Spacer(Modifier.weight(1f))
         PowerToggle(on = state.running, starting = state.starting, enabled = ready && !state.starting, compact = compact) {
             if (state.running) CaptureService.stop(context) else ProjectionActivity.launch(context)
@@ -296,8 +299,12 @@ private fun isLaunchable(context: Context, pkg: String): Boolean =
     context.packageManager.getLaunchIntentForPackage(pkg) != null &&
         !pkg.contains("launcher") && pkg != context.packageName
 
+/**
+ * Which app's settings are being edited, and where Shaderlay shades at all: both are about
+ * apps, so they share one menu.
+ */
 @Composable
-private fun ProfileSwitcher(state: SessionState) {
+private fun ProfileSwitcher(state: SessionState, onApps: () -> Unit) {
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
     val keys = remember(state.editingKey, state.profile, open) { Session.appProfiles() }
@@ -311,7 +318,15 @@ private fun ProfileSwitcher(state: SessionState) {
             Text(label(state.editingKey), style = Type.bodyMedium.copy(color = Ink.nav), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("  ▾", style = Type.small)
         }
-        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Ink.raised) {
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = Ink.raised,
+            shape = RoundedCornerShape(18.dp),
+            offset = DpOffset(0.dp, 6.dp),
+            modifier = Modifier.widthIn(min = 260.dp),
+        ) {
+            Text("Settings for", style = Type.small, modifier = Modifier.padding(start = 16.dp, top = 6.dp, bottom = 2.dp))
             (listOf(ProfileStore.DEFAULT) + keys).forEach { key ->
                 DropdownMenuItem(
                     text = { Text(label(key), style = Type.body.copy(color = if (key == state.editingKey) Ink.text else Ink.nav)) },
@@ -334,6 +349,27 @@ private fun ProfileSwitcher(state: SessionState) {
                         )
                     },
                     onClick = { open = false; Session.deleteAppProfile(state.editingKey) },
+                )
+            }
+            // Where it shades at all, set apart on a darker step.
+            val r = state.rules
+            Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 2.dp).clip(RoundedCornerShape(12.dp)).background(Ink.surface)) {
+                DropdownMenuItem(
+                    text = {
+                        Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                            Text("Where it shades", style = Type.bodyMedium.copy(color = Ink.nav))
+                            Text(
+                                when {
+                                    r.onlyPicked && r.picked.isEmpty() -> "Only apps you pick. None picked yet."
+                                    r.onlyPicked -> "Only the ${r.picked.size} app${if (r.picked.size == 1) "" else "s"} you picked"
+                                    r.skipped.isEmpty() -> "Every app"
+                                    else -> "Every app except ${r.skipped.size}"
+                                },
+                                style = Type.small,
+                            )
+                        }
+                    },
+                    onClick = { open = false; onApps() },
                 )
             }
         }
@@ -526,7 +562,7 @@ private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: I
             )
         }
         ShaderPreview(previewMax) { CompileOverlay(state) }
-        GameFacts(state, stacked = false)
+        GameFacts(state)
         val err = state.startError ?: state.presetError ?: state.status?.error
         AnimatedVisibility(err != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
             Text(
@@ -548,7 +584,7 @@ private fun scaleText(onScreen: Int, original: Int): String {
 
 /** What the engine found on screen: the game's size, its original size and the scale between. */
 @Composable
-private fun GameFacts(state: SessionState, stacked: Boolean) {
+private fun GameFacts(state: SessionState) {
     // On this screen the overlay is hidden and no game is visible, so show the last one measured.
     val past = state.uiVisible && state.lastGame != null
     val s = if (past) state.lastGame else state.status
@@ -564,59 +600,23 @@ private fun GameFacts(state: SessionState, stacked: Boolean) {
     } else {
         "—"
     }
-    @Composable
-    fun Fact(modifier: Modifier, label: String, value: String) {
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(label, style = Type.small)
-            Crossfade(value, label = label) { Text(it, style = Type.stat.copy(color = if (it == "—") Ink.faint else Ink.text), maxLines = 1) }
+    // One quiet line, so the preview keeps the room. Two lines are always reserved, so a longer
+    // message never moves the layout.
+    val line = when {
+        state.running && state.status?.rotationMismatch == true ->
+            "Paused: screen rotation is out of sync. Rotate the device to fix it."
+        measured -> buildString {
+            append("$game on screen · $original original")
+            if (scale != "—") append(" · $scale")
+            if (s!!.nativeEstimated) append(" (estimated)")
+            if (past) append(" · last game")
         }
+        !state.running -> "Switch Shaderlay on and open a game to measure it."
+        state.uiVisible -> "Measured once a game is on screen."
+        else -> "Looking for the game…"
     }
-    /** Label and value on one line, for columns too narrow to put three values side by side. */
-    @Composable
-    fun FactLine(label: String, value: String) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = Type.small, modifier = Modifier.weight(1f))
-            Crossfade(value, label = label) { Text(it, style = Type.stat.copy(color = if (it == "—") Ink.faint else Ink.text), maxLines = 1) }
-        }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(if (stacked) 14.dp else 8.dp)) {
-        if (stacked) {
-            Fact(Modifier, "Game on screen", game)
-            Fact(Modifier, "Original", original)
-            Fact(Modifier, "Scale", scale)
-        } else {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                // Three sizes like "1200 × 1080" side by side need about 360dp; below that
-                // they were cut to "1200 ×" (a landscape Retroid Pocket Classic).
-                if (maxWidth >= 360.dp) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        Fact(Modifier.weight(1.2f), "Game on screen", game)
-                        Fact(Modifier.weight(1.2f), "Original", original)
-                        Fact(Modifier.weight(0.8f), "Scale", scale)
-                    }
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FactLine("Game on screen", game)
-                        FactLine("Original", original)
-                        FactLine("Scale", scale)
-                    }
-                }
-            }
-        }
-        val note = when {
-            state.running && state.status?.rotationMismatch == true ->
-                "Paused: screen rotation is out of sync. Rotate the device to fix it."
-            past && s!!.nativeEstimated -> "From the last game. Its size couldn't be measured, so the shader got a retro-sized estimate."
-            past -> "From the last game you played."
-            !state.running -> "Switch Shaderlay on and open a game to measure it."
-            state.uiVisible -> "Measured once a game is on screen."
-            c == null || n == null -> "Looking for the game…"
-            s.nativeEstimated -> "Couldn't measure this image, so the shader gets a retro-sized estimate."
-            else -> null
-        }
-        AnimatedVisibility(note != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Text(note.orEmpty(), style = Type.small)
-        }
+    Crossfade(line, label = "facts", modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp)) {
+        Text(it, style = Type.small.copy(fontFeatureSettings = "tnum"), maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -812,7 +812,10 @@ private fun BrowserPane(
     overview: (@Composable (Modifier) -> Unit)?,
 ) {
     val current = if (tab in tabs) tab else tabs.first()
-    Column(modifier) {
+    BoxWithConstraints(modifier) {
+    // In the narrow landscape column the parameter count would run off the edge.
+    val showCount = maxWidth >= 250.dp
+    Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             tabs.forEach { t ->
                 val on = t == current
@@ -821,11 +824,11 @@ private fun BrowserPane(
                 val count = state.params.count { it.maximum > it.minimum }
                 Column(
                     Modifier.focusRing(Shapes.inner).clip(Shapes.inner).clickable { onTab(t) }
-                        .padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+                        .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
                 ) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(t, style = Type.tab.copy(color = fg), maxLines = 1)
-                        if (t == TAB_PARAMS && count > 0) {
+                        if (t == TAB_PARAMS && count > 0 && showCount) {
                             Spacer(Modifier.width(6.dp))
                             Text("$count", style = Type.small.copy(color = Ink.faint))
                         }
@@ -845,6 +848,7 @@ private fun BrowserPane(
                 }
             }
         }
+    }
     }
 }
 

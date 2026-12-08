@@ -286,7 +286,6 @@ internal fun LogoMenu(showName: Boolean, current: Page?, showTilt: Boolean, onPa
                 open = false
                 onPage(p)
             }
-            MenuEntry("Apps", "Where Shaderlay shades", current == Page.Apps) { go(Page.Apps) }
             MenuEntry("Placement", "Where the shaded image sits", current == Page.Placement) { go(Page.Placement) }
             if (showTilt) {
                 MenuEntry("Tilt", "How this shader follows the device", current == Page.Tilt) { go(Page.Tilt) }
