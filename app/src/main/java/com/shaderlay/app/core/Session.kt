@@ -95,6 +95,10 @@ data class SessionState(
     val startError: String? = null,
     /** Whether the overlay is drawn over the foreground app right now. */
     val shading: Boolean = false,
+    /** The player paused shading (pause shortcut or notification); capture keeps running. */
+    val paused: Boolean = false,
+    /** An Android screen (notification shade, keyboard) covers the app; shading waits. */
+    val covered: Boolean = false,
     /** Shaderlay's own screen is showing; the overlay hides and the preview shows the shader. */
     val uiVisible: Boolean = false,
     val rules: Rules = Rules(),
@@ -197,7 +201,8 @@ object Session {
 
     fun onEngineStopped() {
         statusJob?.cancel()
-        _state.update { it.copy(running = false, starting = false, status = null, shading = false) }
+        // A pause lasts until shading is switched off; the next start shades straight away.
+        _state.update { it.copy(running = false, starting = false, status = null, shading = false, paused = false) }
         updateMotion()
     }
 
@@ -233,7 +238,7 @@ object Session {
     private fun updateShading() {
         val s = _state.value
         // Shaderlay's own screen is never shaded; its preview shows the shader instead.
-        val shading = s.running && s.overlayConnected && !s.uiVisible &&
+        val shading = s.running && s.overlayConnected && !s.uiVisible && !s.paused && !s.covered &&
             s.rules.shades(s.foregroundPackage) { AppKind.isGame(appContext, it) }
         if (shading != s.shading) {
             Log.i(TAG, "shading=$shading app=${s.foregroundPackage} profile=${s.profileKey}")
@@ -251,6 +256,26 @@ object Session {
     }
 
     fun recenterTilt() = motion.recenter()
+
+    /** Pause or resume shading while capture keeps running, so resuming needs no new prompt. */
+    fun togglePause() {
+        if (!_state.value.running) return
+        _state.update { it.copy(paused = !it.paused) }
+        updateShading()
+    }
+
+    fun setPaused(paused: Boolean) {
+        if (paused == _state.value.paused) return
+        _state.update { it.copy(paused = paused) }
+        updateShading()
+    }
+
+    /** From the overlay service when an Android screen opens over the app or closes. */
+    fun onCovered(covered: Boolean) {
+        if (covered == _state.value.covered) return
+        _state.update { it.copy(covered = covered) }
+        updateShading()
+    }
 
     fun setNeutralMode(mode: NeutralMode) {
         motion.mode = mode

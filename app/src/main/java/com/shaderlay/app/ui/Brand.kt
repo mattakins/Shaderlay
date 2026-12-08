@@ -301,6 +301,7 @@ internal fun LogoMenu(
             if (showTilt) {
                 MenuEntry("Tilt", "How this shader follows the device", current == Page.Tilt) { go(Page.Tilt) }
             }
+            MenuEntry("Pause shortcut", "Buttons that pause shading", current == Page.Shortcut) { go(Page.Shortcut) }
             MenuEntry("Library", "Shader downloads and your folders", current == Page.Library) { go(Page.Library) }
             // The logo's own item, set apart on a darker step.
             Box(Modifier.padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 2.dp).clip(RoundedCornerShape(12.dp)).background(Ink.surface)) {

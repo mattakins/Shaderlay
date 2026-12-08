@@ -2,6 +2,7 @@ package com.shaderlay.app
 
 import android.app.Application
 import com.shaderlay.app.core.AppIcon
+import com.shaderlay.app.core.PauseShortcut
 import com.shaderlay.app.core.Session
 import com.shaderlay.app.engine.NativeEngine
 import com.shaderlay.app.shaders.ShaderLibrary
@@ -23,6 +24,7 @@ class ShaderlayApp : Application() {
         NativeEngine.nativeInit(cacheDir.absolutePath)
         Session.init(this)
         AppIcon.init(this)
+        PauseShortcut.init(this)
         library = ShaderLibrary(this)
         appScope.launch { library.prepare() }
     }

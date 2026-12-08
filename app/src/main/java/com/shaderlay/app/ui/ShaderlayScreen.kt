@@ -118,6 +118,7 @@ private const val TAB_PARAMS = "Parameters"
 internal enum class Page(val title: String) {
     Apps("Apps"),
     Placement("Placement"),
+    Shortcut("Pause shortcut"),
     Tilt("Tilt"),
     Library("Library"),
     About("Shaderlay"),
@@ -195,6 +196,13 @@ fun ShaderlayScreen(
                                 when (p) {
                                     Page.Apps -> RulesPane(state, onEditApp = { page = null })
                                     Page.Placement -> SettingsPage { PlacementSection(state) }
+                                    Page.Shortcut -> SettingsPage {
+                                        Text(
+                                            "Emulator menus and other screens look wrong through a shader. Press these buttons together to pause shading, and again to resume. It also pauses by itself while the notification shade or the keyboard is open.",
+                                            style = Type.body.copy(color = Ink.muted),
+                                        )
+                                        ShortcutEditor(a11y = a11y || state.overlayConnected)
+                                    }
                                     Page.Tilt -> SettingsPage { TiltSection(state) }
                                     Page.Library -> LibraryPane(library, onImportFolder, messages)
                                     // Setup replaces this screen; it comes back home, not to this page.
@@ -243,7 +251,7 @@ private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean, page: 
             onPage = onPage,
         )
         Spacer(Modifier.weight(1f))
-        PowerToggle(on = state.running, starting = state.starting, enabled = ready && !state.starting, compact = compact) {
+        PowerToggle(on = state.running, starting = state.starting, enabled = ready && !state.starting, compact = compact, paused = state.paused) {
             if (state.running) CaptureService.stop(context) else ProjectionActivity.launch(context)
         }
     }

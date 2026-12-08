@@ -17,8 +17,11 @@ import android.app.Dialog
 import android.view.ContextThemeWrapper
 import android.view.SurfaceHolder
 import android.view.WindowManager
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
+import com.shaderlay.app.core.PauseShortcut
 import com.shaderlay.app.core.Session
 import com.shaderlay.app.engine.EngineThread
 import com.shaderlay.app.engine.NativeEngine
@@ -67,9 +70,14 @@ class OverlayService : AccessibilityService() {
             }
         }
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
+        checkCovered()
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            checkCovered()
+            return
+        }
         if (event?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
         val pkg = event.packageName?.toString() ?: return
         val cls = event.className?.toString() ?: return
@@ -93,6 +101,31 @@ class OverlayService : AccessibilityService() {
                 !visible && !cls.startsWith("android.")
             }
     }
+
+    /**
+     * Pauses shading while an Android screen covers the app: the notification shade or Quick
+     * Settings (a system window over a quarter of the screen or more; the status and navigation
+     * bars are thin) or the keyboard. Only window types and sizes are read, never their content.
+     */
+    private fun checkCovered() {
+        val (sw, sh) = realSize()
+        val quarter = sw.toLong() * sh / 4
+        val bounds = android.graphics.Rect()
+        val covered = runCatching { windows }.getOrDefault(emptyList()).any { w ->
+            when (w.type) {
+                AccessibilityWindowInfo.TYPE_INPUT_METHOD -> true
+                AccessibilityWindowInfo.TYPE_SYSTEM -> {
+                    w.getBoundsInScreen(bounds)
+                    bounds.width().toLong() * bounds.height() >= quarter
+                }
+                else -> false
+            }
+        }
+        Session.onCovered(covered)
+    }
+
+    /** Every key press passes through here; only the pause shortcut is kept from the game. */
+    override fun onKeyEvent(event: KeyEvent): Boolean = PauseShortcut.onKey(event) { Session.togglePause() }
 
     override fun onInterrupt() = Unit
 

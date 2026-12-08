@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Shaderlay</string>
-    <string name="accessibility_description">Draws the shaded image over your games. Shaderlay doesn\'t read screen text or your input; it only uses this to show its overlay above other apps, let touches pass through, and know which app is open so it can load that app\'s profile.</string>
+    <string name="accessibility_description">Draws the shaded image over your games and lets touches pass through. Shaderlay uses this to know which app is open, to pause while the notification shade or keyboard is showing, and to notice your pause buttons. It doesn\'t read the screen\'s text or what you type, and every button press goes on to your game.</string>
 </resources>

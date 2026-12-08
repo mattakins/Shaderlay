@@ -55,7 +55,15 @@ private const val LINE = 0.3f
  * and a dot, like an old set powering down.
  */
 @Composable
-fun PowerToggle(on: Boolean, starting: Boolean, enabled: Boolean, compact: Boolean, onToggle: () -> Unit) {
+fun PowerToggle(
+    on: Boolean,
+    starting: Boolean,
+    enabled: Boolean,
+    compact: Boolean,
+    /** Shading is on but paused by the shortcut or the notification: the picture dims. */
+    paused: Boolean = false,
+    onToggle: () -> Unit,
+) {
     val haptics = LocalHapticFeedback.current
     val lit = on || starting
     val slide by animateFloatAsState(
@@ -90,9 +98,12 @@ fun PowerToggle(on: Boolean, starting: Boolean, enabled: Boolean, compact: Boole
     val dim by animateFloatAsState(if (enabled) 1f else 0.4f, label = "dim")
     val label = when {
         starting -> "Starting"
+        on && paused -> "Paused"
         on -> "On"
         else -> "Off"
     }
+    // Paused, the little screen stays on but dims, like a set left on with nothing playing.
+    val glow by animateFloatAsState(if (on && paused) 0.35f else 1f, tween(300), label = "glow")
     val labelStyle = Type.bodyMedium
     Row(Modifier.alpha(dim), verticalAlignment = Alignment.CenterVertically) {
         // Sized to the longest label and aligned to the switch, so changing it moves nothing.
@@ -134,7 +145,7 @@ fun PowerToggle(on: Boolean, starting: Boolean, enabled: Boolean, compact: Boole
                     val open = ((t - LINE) / (1f - LINE)).coerceIn(0f, 1f)
                     val w = sw * line.coerceAtLeast(0.08f)
                     val h = (sh * open).coerceAtLeast(1.5.dp.toPx())
-                    val alpha = flicker * (0.5f + 0.5f * line)
+                    val alpha = flicker * glow * (0.5f + 0.5f * line)
                     drawRoundRect(
                         hue.copy(alpha = alpha),
                         Offset(sx + (sw - w) / 2, sy + (sh - h) / 2),

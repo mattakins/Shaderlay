@@ -105,7 +105,7 @@ import java.io.File
 /** How setup was opened: on first launch, from the Finish setup card, or from "Run setup again". */
 enum class SetupMode { First, Finish, Again }
 
-private enum class SetupStep { Welcome, Access, Notify, Apps, Shader, TurnOn, Tip }
+private enum class SetupStep { Welcome, Access, Notify, Apps, Shader, TurnOn, Pause, Tip }
 
 /** Whether first-run setup has been finished or put off. */
 object SetupStore {
@@ -138,6 +138,7 @@ private fun stepsFor(mode: SetupMode, a11y: Boolean, notifs: Boolean, running: B
         SetupStep.Apps,
         SetupStep.Shader,
         SetupStep.TurnOn.takeIf { !running },
+        SetupStep.Pause,
         SetupStep.Tip,
     )
 }
@@ -225,6 +226,7 @@ fun SetupFlow(
                             SetupStep.Apps -> AppsStep(state, wide, go, go)
                             SetupStep.Shader -> ShaderStep(state, library, wide, height, go, go)
                             SetupStep.TurnOn -> TurnOnStep(state, a11y, onOpenAccessibility, go, go)
+                            SetupStep.Pause -> PauseStep(a11y, go)
                             SetupStep.Tip -> TipStep(icon, onDone = done)
                         }
                     }
@@ -540,7 +542,7 @@ private fun AccessStep(
     StepPage(
         title = "Turn on Shaderlay in Accessibility",
         initialFocus = focus,
-        body = "It draws the shader above your games and lets touches through. It doesn't read the screen's text or your input.",
+        body = "It draws the shader above your games and lets touches through. It doesn't read the screen's text or what you type, and only watches buttons for your pause combo.",
         actions = {
             if (!on) LaterAction(onLater)
             PrimaryPill(if (on) "Continue" else "Open Accessibility", modifier = Modifier.focusRequester(focus)) {
@@ -646,7 +648,7 @@ private fun NotifyStep(icon: IconColor, on: Boolean, onRequest: () -> Unit, onNe
     StepPage(
         title = "Allow notifications",
         initialFocus = focus,
-        body = "Shaderlay's notification holds Screenshot, Save image and Stop while you play.",
+        body = "Shaderlay's notification holds Screenshot, Pause and Stop while you play.",
         actions = {
             if (!on) LaterAction(onLater)
             PrimaryPill(if (on) "Continue" else "Allow notifications", modifier = Modifier.focusRequester(focus)) {
@@ -690,7 +692,7 @@ private fun NotificationMock(icon: IconColor, highlight: String?, lit: Boolean =
         Text("Shading the screen", style = Type.small)
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("Screenshot", "Save image", "Stop").forEach { action ->
+            listOf("Screenshot", "Pause", "Stop").forEach { action ->
                 val on = action == highlight
                 Text(
                     action,
@@ -965,6 +967,27 @@ private fun TurnOnStep(
                 modifier = Modifier.fillMaxWidth().clip(Shapes.inner).background(Ink.negativeBg).padding(12.dp),
             )
         }
+    }
+}
+
+// ---- Pause shortcut ----
+
+@Composable
+private fun PauseStep(a11y: Boolean, onNext: () -> Unit) {
+    val focus = rememberStepFocus()
+    StepPage(
+        title = "Pause with a button combo",
+        initialFocus = focus,
+        body = "Emulator menus and other screens look wrong through a shader. Press these buttons together to pause shading, and again to resume.",
+        actions = { PrimaryPill("Continue", modifier = Modifier.focusRequester(focus), onClick = onNext) },
+    ) {
+        ShortcutEditor(Modifier.rise(2), a11y)
+        Spacer(Modifier.height(18.dp))
+        Text(
+            "It also pauses by itself while the notification shade or keyboard is open. Change it anytime from the logo menu.",
+            style = Type.small,
+            modifier = Modifier.rise(3),
+        )
     }
 }
 

@@ -53,8 +53,8 @@ class CaptureService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action == ACTION_RECENTER) {
-            Session.recenterTilt()
+        if (intent?.action == ACTION_PAUSE) {
+            Session.togglePause()
             return START_NOT_STICKY
         }
         startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
@@ -125,12 +125,11 @@ class CaptureService : Service() {
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
         running = true
         Session.onEngineStarted()
-        // While a tilt shader is on screen, Recenter takes the place of Save image
-        // (notifications show three actions).
+        // The notification's Pause button turns to Resume while paused.
         notificationJob = CoroutineScope(Dispatchers.Main).launch {
             launch {
-                Session.state.map { it.tiltActive }.distinctUntilChanged().collect { tilt ->
-                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(tilt))
+                Session.state.map { it.paused }.distinctUntilChanged().collect { paused ->
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(paused))
                 }
             }
             // The engine pauses shading while the screen and Android disagree on the rotation;
@@ -214,7 +213,7 @@ class CaptureService : Service() {
         super.onDestroy()
     }
 
-    private fun notification(tilt: Boolean = false): Notification {
+    private fun notification(paused: Boolean = false): Notification {
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Shader overlay", NotificationManager.IMPORTANCE_LOW),
@@ -226,32 +225,25 @@ class CaptureService : Service() {
             this, 1, Intent(this, CaptureService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val save = PendingIntent.getService(
-            this, 2, Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_SNAPSHOT),
-            PendingIntent.FLAG_IMMUTABLE,
-        )
         val shot = PendingIntent.getService(
             this, 3, Intent(this, OverlayService::class.java).setAction(OverlayService.ACTION_SYSTEM_SCREENSHOT),
             PendingIntent.FLAG_IMMUTABLE,
         )
+        val pause = PendingIntent.getService(
+            this, 4, Intent(this, CaptureService::class.java).setAction(ACTION_PAUSE),
+            PendingIntent.FLAG_IMMUTABLE,
+        )
+        // Notifications show three actions: Screenshot, Pause and Stop. Save image (the shaded
+        // frame alone) gave way to Pause, and Recenter tilt to Screenshot; tilt recenters in the
+        // app, and its rest pose follows the device by itself.
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_tile)
-            .setContentTitle("Shaderlay is on")
-            .setContentText("Shading the screen")
+            .setContentTitle(if (paused) "Shaderlay is paused" else "Shaderlay is on")
+            .setContentText(if (paused) "Resume, or press your pause buttons" else "Shading the screen")
             .setContentIntent(open)
             .setOngoing(true)
             .addAction(Notification.Action.Builder(null, "Screenshot", shot).build())
-            .addAction(
-                if (tilt) {
-                    val recenter = PendingIntent.getService(
-                        this, 4, Intent(this, CaptureService::class.java).setAction(ACTION_RECENTER),
-                        PendingIntent.FLAG_IMMUTABLE,
-                    )
-                    Notification.Action.Builder(null, "Recenter tilt", recenter).build()
-                } else {
-                    Notification.Action.Builder(null, "Save image", save).build()
-                },
-            )
+            .addAction(Notification.Action.Builder(null, if (paused) "Resume" else "Pause", pause).build())
             .addAction(Notification.Action.Builder(null, "Stop", stop).build())
             .build()
     }
@@ -265,7 +257,7 @@ class CaptureService : Service() {
         const val EXTRA_CODE = "code"
         const val EXTRA_DATA = "data"
         const val ACTION_STOP = "com.shaderlay.app.STOP"
-        const val ACTION_RECENTER = "com.shaderlay.app.RECENTER"
+        const val ACTION_PAUSE = "com.shaderlay.app.PAUSE"
 
         @Volatile var running = false
             private set
