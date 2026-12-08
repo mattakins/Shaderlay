@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/before-after.png" alt="Donkey Kong Country on a Retroid Pocket Classic: the raw game on the left, the same frame with the lcd-grid-v2 shader on the right" width="886">
+  <img src="docs/images/hero-pokemon.png" alt="A Pokémon battle on a Retroid Pocket 5, split down the middle: the plain game on the left, the same frame through the Sunlight Shimmer shader on the right" width="560">
   <br>
-  <sub>Donkey Kong Country on the Retroid Pocket Classic. Left: the emulator as is. Right: through Shaderlay with <code>lcd-grid-v2</code>.</sub>
+  <sub>Pokémon Polished Crystal on the Retroid Pocket 5. Left half: the emulator as is. Right half: through Shaderlay with Sunlight Shimmer, brightened to match for comparison.</sub>
 </p>
 
 ## What it does
@@ -41,8 +41,9 @@ You pick a shader once, choose the apps to shade, and switch it on. Shaderlay ap
 - **Per-app shaders**: give any app its own shader and settings; they switch as apps come to the front.
 - **App list**: games and emulators are shaded by default, everything else is left alone.
 - **Placement**: over the game exactly, at the largest whole-number scale, fitted to the screen, or stretched.
+- **Pause shortcut**: press a button combo (L3 + R3 by default) to pause shading over emulator menus, and again to resume. It also pauses by itself while the notification shade or the keyboard is open.
 - **Screenshots with the shader**: from the Screenshot button in Shaderlay's notification.
-- **Quick Settings tile** and notification controls to start and stop.
+- **Notification controls** to pause, resume and stop, and a **Quick Settings tile** to start and stop.
 - **Four icon colors**: P1 green, P3 amber, P4 white and cyan, matched through the whole app.
 - **Built for handhelds**: controller and D-pad navigation, and layouts for 16:9, 4:3 and square-ish screens.
 
@@ -57,11 +58,12 @@ The first launch walks you through it, one step per screen:
 1. **Welcome**: pick an icon color.
 2. **Accessibility**: turn on Shaderlay so it can draw over games. Setup moves on by itself once it's on.
    - If the switch is grayed out (Android 13 and newer, for apps installed outside an app store), open App info, tap ⋮ and choose **Allow restricted settings**.
-3. **Notifications**: for the Screenshot, Save image and Stop buttons while you play.
+3. **Notifications**: for the Screenshot, Pause and Stop buttons while you play.
 4. **Apps**: choose which apps to shade.
 5. **Shader**: the full library downloads, then you pick a shader with a live preview.
 6. **Turn on**: Android asks to record the screen; Shaderlay only uses it to draw the shader.
-7. **Screenshots**: where to take screenshots that include the shader.
+7. **Pause shortcut**: the button combo that pauses shading, which you can try and change right there.
+8. **Screenshots**: where to take screenshots that include the shader.
 
 Open a game and it's shaded. If a permission gets switched off later, a **Finish setup** card appears with just that step, and **Run setup again** is on the Shaderlay page in the logo menu.
 
