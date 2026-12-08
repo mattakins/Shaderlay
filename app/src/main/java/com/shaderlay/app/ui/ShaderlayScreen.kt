@@ -17,6 +17,8 @@ import androidx.compose.animation.core.tween
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.animation.togetherWith
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -145,60 +147,55 @@ fun ShaderlayScreen(
             // portrait ones (Pocket Classic, Pocket Vert), where columns would be too narrow.
             val wide = maxWidth >= 600.dp && maxWidth >= maxHeight
             val small = maxWidth < 480.dp
-            val gutter = if (wide) 28.dp else 18.dp
+            val gutter = if (wide) 22.dp else 18.dp
             val previewMax = (maxHeight.value * if (wide) 0.8f else 0.68f).roundToInt()
             val ready = Session.deviceSupported && (a11y || state.overlayConnected)
+            // The preview pauses while a page covers it.
             val overview: @Composable (Modifier) -> Unit = { m ->
-                Overview(m, state, presets, a11y, previewMax, onOpenAccessibility, onOpenAppInfo)
+                Overview(m, state, presets, a11y, previewMax, page == null, onOpenAccessibility, onOpenAppInfo)
             }
             // A tilt page left open after switching to a shader without tilt has nothing to show.
             if (page == Page.Tilt && !state.editingUsesSensors) page = null
-            // The tabs, or a page opened from the logo menu in their place.
-            val browser: @Composable (Modifier, List<String>, (@Composable (Modifier) -> Unit)?) -> Unit = { m, tabs, first ->
-                AnimatedContent(
-                    page,
-                    transitionSpec = {
-                        val forward = targetState != null
-                        (fadeIn(tween(220)) + slideInHorizontally(tween(220)) { w -> if (forward) w / 12 else -w / 12 })
-                            .togetherWith(fadeOut(tween(160)))
-                    },
-                    label = "page",
-                    modifier = m,
-                ) { p ->
-                    if (p == null) {
-                        BrowserPane(Modifier.fillMaxSize(), tabs, tab, { tab = it }, state, library, first)
-                    } else {
-                        PageView(p, onBack = { page = null }) {
-                            when (p) {
-                                Page.Apps -> RulesPane(state) { page = null }
-                                Page.Placement -> SettingsPage { PlacementSection(state) }
-                                Page.Tilt -> SettingsPage { TiltSection(state) }
-                                Page.Screenshots -> SettingsPage { ScreenshotSection(state) }
-                                Page.Library -> LibraryPane(library, onImportFolder, messages)
-                                Page.About -> AboutPane()
-                            }
-                        }
-                    }
-                }
-            }
+            // The last page shown, so it can slide away after `page` is cleared.
+            var shownPage by remember { mutableStateOf(page) }
+            if (page != null) shownPage = page
             Column(Modifier.padding(horizontal = gutter)) {
                 TopBar(state, ready, compact = small, page = page, onHome = { page = null }) { page = it }
-                if (wide) {
-                    if (tab == TAB_NOW) tab = TAB_SHADERS
-                    // A menu page is a view of its own and takes the whole width.
-                    Crossfade(page != null, label = "wide") { paged ->
-                        if (paged) {
-                            browser(Modifier.fillMaxSize(), listOf(TAB_SHADERS, TAB_PARAMS), null)
-                        } else {
-                            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-                                // The preview gets the larger share: it's what the screen is for.
-                                overview(Modifier.weight(0.6f).fillMaxHeight())
-                                browser(Modifier.weight(0.4f).fillMaxHeight(), listOf(TAB_SHADERS, TAB_PARAMS), null)
+                // Home stays composed under the pages, so going back doesn't rebuild it (that
+                // was a 400 ms frame); a page slides over it on the ground color.
+                Box(Modifier.fillMaxSize()) {
+                    if (wide) {
+                        if (tab == TAB_NOW) tab = TAB_SHADERS
+                        Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                            // A little more for the preview; the shader and parameter lists still
+                            // need room for long names and sliders.
+                            overview(Modifier.weight(0.52f).fillMaxHeight())
+                            BrowserPane(Modifier.weight(0.48f).fillMaxHeight(), listOf(TAB_SHADERS, TAB_PARAMS), tab, { tab = it }, state, library, null)
+                        }
+                    } else {
+                        BrowserPane(Modifier.fillMaxSize(), listOf(TAB_NOW, TAB_SHADERS, TAB_PARAMS), tab, { tab = it }, state, library, overview)
+                    }
+                    // Not the Column-scoped overload: this sits in a Box.
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = page != null,
+                        enter = fadeIn(tween(200)) + slideInHorizontally(tween(220)) { w -> w / 12 },
+                        exit = fadeOut(tween(160)) + slideOutHorizontally(tween(180)) { w -> w / 12 },
+                    ) {
+                        val p = shownPage ?: return@AnimatedVisibility
+                        // Covers home completely and takes the touches.
+                        Box(Modifier.fillMaxSize().background(Ink.ground).pointerInput(Unit) {}) {
+                            PageView(p, onBack = { page = null }) {
+                                when (p) {
+                                    Page.Apps -> RulesPane(state) { page = null }
+                                    Page.Placement -> SettingsPage { PlacementSection(state) }
+                                    Page.Tilt -> SettingsPage { TiltSection(state) }
+                                    Page.Screenshots -> SettingsPage { ScreenshotSection(state) }
+                                    Page.Library -> LibraryPane(library, onImportFolder, messages)
+                                    Page.About -> AboutPane()
+                                }
                             }
                         }
                     }
-                } else {
-                    browser(Modifier.fillMaxSize(), listOf(TAB_NOW, TAB_SHADERS, TAB_PARAMS), overview)
                 }
             }
         }
@@ -363,6 +360,7 @@ private fun Overview(
     presets: List<Preset>,
     a11y: Boolean,
     previewMax: Int,
+    previewActive: Boolean,
     onOpenAccessibility: () -> Unit,
     onOpenAppInfo: () -> Unit,
 ) {
@@ -380,7 +378,7 @@ private fun Overview(
             }
         }
         SetupSection(Session.deviceSupported && !a11y && !state.overlayConnected, onOpenAccessibility, onOpenAppInfo)
-        NowShading(state, presets, previewMax)
+        NowShading(state, presets, previewMax, previewActive)
     }
 }
 
@@ -480,7 +478,7 @@ private fun CompileOverlay(state: SessionState) {
 
 /** The screen's question: what is shading my games, and what does it look like? */
 @Composable
-private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: Int) {
+private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: Int, previewActive: Boolean) {
     val preset = presets.firstOrNull { it.path == state.profile.preset }
     val name = preset?.name ?: state.profile.preset?.let { File(it).nameWithoutExtension } ?: "No shader"
     Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -500,7 +498,7 @@ private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: I
                 style = Type.small,
             )
         }
-        ShaderPreview(previewMax) { CompileOverlay(state) }
+        ShaderPreview(previewMax, active = previewActive) { CompileOverlay(state) }
         GameFacts(state)
         val err = state.startError ?: state.presetError ?: state.status?.error
         AnimatedVisibility(err != null, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {

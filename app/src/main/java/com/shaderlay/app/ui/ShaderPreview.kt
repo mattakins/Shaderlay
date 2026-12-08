@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,7 +33,13 @@ private const val SCENE_H = 144f
 
 /** A live test scene drawn through the current shader. Runs only while the screen is started. */
 @Composable
-fun ShaderPreview(maxHeightDp: Int, modifier: Modifier = Modifier, overlay: @Composable BoxScope.() -> Unit = {}) {
+fun ShaderPreview(
+    maxHeightDp: Int,
+    modifier: Modifier = Modifier,
+    /** False while something covers the preview; the engine stops drawing it then. */
+    active: Boolean = true,
+    overlay: @Composable BoxScope.() -> Unit = {},
+) {
     val link = remember { PreviewLink() }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     DisposableEffect(lifecycle) {
@@ -49,6 +56,7 @@ fun ShaderPreview(maxHeightDp: Int, modifier: Modifier = Modifier, overlay: @Com
             link.setStarted(false)
         }
     }
+    LaunchedEffect(active) { link.setActive(active) }
     Box(modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
         Box(
             Modifier
@@ -82,14 +90,21 @@ private class PreviewLink {
     private var attached = false
     private var view: TextureView? = null
 
+    private var active = true
+
     fun setStarted(on: Boolean) {
         started = on
         sync()
     }
 
+    fun setActive(on: Boolean) {
+        active = on
+        sync()
+    }
+
     private fun sync() {
         val s = surface
-        val want = started && s != null
+        val want = started && active && s != null
         if (want && !attached) {
             attached = true
             val (w, h) = size

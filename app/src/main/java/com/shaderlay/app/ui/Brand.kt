@@ -290,8 +290,7 @@ internal fun LogoMenu(
             containerColor = Ink.raised,
             shape = RoundedCornerShape(18.dp),
             offset = DpOffset(0.dp, 6.dp),
-            // Roomy on near-square handheld screens, where a phone-width menu looked cramped.
-            modifier = Modifier.widthIn(min = 320.dp),
+            modifier = Modifier.widthIn(min = 260.dp),
         ) {
             fun go(p: Page) {
                 open = false
