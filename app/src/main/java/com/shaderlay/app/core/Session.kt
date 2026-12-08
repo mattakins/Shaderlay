@@ -32,15 +32,13 @@ data class ShaderParam(
 /** Lists rather than arrays so equal statuses compare equal and don't redraw the UI. */
 data class EngineStatus(
     val running: Boolean = true,
-    val fps: Float = 0f,
-    val frameMs: Float = 0f,
-    val captureW: Int = 0,
-    val captureH: Int = 0,
     val content: List<Int>? = null,
     val native: List<Int>? = null,
-    val outputRect: List<Int>? = null,
     val error: String? = null,
     val compiling: Boolean = false,
+    /** The preset the engine has loaded, and whether it reads the motion sensors. */
+    val preset: String? = null,
+    val usesSensors: Boolean = false,
     /** The original size couldn't be measured; [native] is an estimate. */
     val nativeEstimated: Boolean = false,
     /** The screen shows a different rotation than Android reports; shading is paused. */
@@ -53,18 +51,14 @@ data class EngineStatus(
             fun rect(k: String) = o.optJSONObject(k)?.let {
                 listOf(it.optInt("x"), it.optInt("y"), it.optInt("w"), it.optInt("h"))
             }
-            val cap = o.optJSONArray("captureSize")
             return EngineStatus(
                 running = o.optBoolean("running", true),
-                fps = (o.optDouble("fps", 0.0).takeIf { it.isFinite() } ?: 0.0).toFloat(),
-                frameMs = (o.optDouble("frameMs", 0.0).takeIf { it.isFinite() } ?: 0.0).toFloat(),
-                captureW = cap?.optInt(0) ?: 0,
-                captureH = cap?.optInt(1) ?: 0,
                 content = rect("content"),
                 native = o.optJSONArray("native")?.let { listOf(it.optInt(0), it.optInt(1)) },
-                outputRect = rect("outputRect"),
                 error = if (o.isNull("error")) null else o.optString("error"),
                 compiling = !o.isNull("compiling") && o.has("compiling"),
+                preset = if (o.isNull("preset")) null else o.optString("preset").ifEmpty { null },
+                usesSensors = o.optBoolean("usesSensors", false),
                 nativeEstimated = o.optBoolean("nativeEstimated", false),
                 rotationMismatch = o.optBoolean("rotationMismatch", false),
             )
@@ -77,8 +71,8 @@ data class SessionState(
     val starting: Boolean = false,
     val overlayConnected: Boolean = false,
     val foregroundPackage: String? = null,
-    /** Most recent app other than Shaderlay, used to offer a per-app profile. */
-    val lastAppPackage: String? = null,
+    /** Packages with their own shader settings. */
+    val appProfiles: Set<String> = emptySet(),
     /** "default" or the package whose profile is applied. */
     val profileKey: String = ProfileStore.DEFAULT,
     /** Key of the profile shown in the editor. */
@@ -114,7 +108,6 @@ object Session {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val engineLock = Mutex()
     private lateinit var store: ProfileStore
-    private lateinit var appPackage: String
     private val _state = MutableStateFlow(SessionState())
     val state: StateFlow<SessionState> = _state.asStateFlow()
     private var statusJob: Job? = null
@@ -136,19 +129,16 @@ object Session {
         settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
         val mode = NeutralMode.of(settings.getString(KEY_NEUTRAL, null))
         motion.mode = mode
-        // Carry apps switched off in older per-app profiles over to the rules, once.
-        val rules = (
-            Rules.load(settings) ?: Rules(off = store.appKeys().filter { store.load(it)?.enabled == false }.toSet())
-            ).also { it.save(settings) }
-        _state.update { it.copy(neutralMode = mode, rules = rules) }
-        appPackage = context.packageName
+        _state.update {
+            it.copy(neutralMode = mode, rules = Rules.load(settings), appProfiles = store.appKeys().toSet())
+        }
         edit(ProfileStore.DEFAULT)
     }
 
     fun profileFor(key: String): Profile =
-        store.load(key) ?: store.load(ProfileStore.DEFAULT) ?: Profile()
+        pendingSaves[key] ?: store.load(key)
+            ?: pendingSaves[ProfileStore.DEFAULT] ?: store.load(ProfileStore.DEFAULT) ?: Profile()
 
-    fun appProfiles(): List<String> = store.appKeys()
 
     // ---- Engine lifecycle (called by CaptureService) ----
 
@@ -213,6 +203,7 @@ object Session {
 
     /** Shaderlay's own screen started or stopped showing. */
     fun onUiVisible(visible: Boolean) {
+        if (!visible) flushSaves()
         if (visible == _state.value.uiVisible) return
         val before = targetKey
         _state.update { it.copy(uiVisible = visible) }
@@ -233,13 +224,7 @@ object Session {
         if (pkg == _state.value.foregroundPackage) return
         val key = if (store.load(pkg) != null) pkg else ProfileStore.DEFAULT
         val changed = key != _state.value.profileKey
-        _state.update {
-            it.copy(
-                foregroundPackage = pkg,
-                profileKey = key,
-                lastAppPackage = if (pkg != appPackage) pkg else it.lastAppPackage,
-            )
-        }
+        _state.update { it.copy(foregroundPackage = pkg, profileKey = key) }
         if (_state.value.running) NativeEngine.nativeResetDetection()
         if (changed && !_state.value.uiVisible) scope.launch { applyActive() }
         updateShading()
@@ -295,11 +280,24 @@ object Session {
                 )
             }
             val json = withContext(Dispatchers.IO) { NativeEngine.nativeLoadPreset(preset) }
-            appliedPreset = preset
             val o = runCatching { JSONObject(json) }.getOrElse { JSONObject().put("error", "bad reply") }
-            val err = o.optString("error").ifEmpty { null }
+            var err = o.optString("error").ifEmpty { null }
+            var sensors = o.optBoolean("usesSensors", false)
+            if (err == TIMED_OUT) {
+                // A very slow compile outlasts the request but still finishes; wait for it and
+                // take the outcome from the engine's status.
+                val done = waitForCompile()
+                err = when {
+                    done == null -> "The shader is taking too long to compile."
+                    done.preset == preset -> null
+                    else -> done.error ?: "The shader couldn't be loaded."
+                }
+                sensors = done?.usesSensors ?: false
+            }
+            // Only a load that worked counts, so a failed one is tried again next time.
+            appliedPreset = if (err == null) preset else UNSET
             if (err != null) Log.w(TAG, "preset failed: $err")
-            activeUsesSensors = o.optBoolean("usesSensors", false)
+            activeUsesSensors = sensors
             _state.update { it.copy(loadingPreset = false, presetError = err) }
             updateMotion()
         }
@@ -357,11 +355,34 @@ object Session {
 
     private fun saveEditing(update: (Profile) -> Profile): Profile {
         val key = _state.value.editingKey
-        val updated = update(profileFor(key))
+        val updated = update(_state.value.profile)
+        pendingSaves.remove(key)
         store.save(key, updated)
+        flushSaves()
         _state.update { it.copy(profile = updated) }
-        updateShading()
         return updated
+    }
+
+    /**
+     * Profiles changed faster than they're worth writing (a slider being dragged), saved once it
+     * settles. [profileFor] reads these first, so nothing sees a stale stored copy meanwhile.
+     */
+    private val pendingSaves = mutableMapOf<String, Profile>()
+    private var saveJob: Job? = null
+
+    private fun saveSoon(key: String, profile: Profile) {
+        pendingSaves[key] = profile
+        saveJob?.cancel()
+        saveJob = scope.launch {
+            delay(400)
+            flushSaves()
+        }
+    }
+
+    private fun flushSaves() {
+        saveJob?.cancel()
+        pendingSaves.forEach { (k, p) -> store.save(k, p) }
+        pendingSaves.clear()
     }
 
     private val editingActive get() = _state.value.editingKey == targetKey
@@ -396,13 +417,16 @@ object Session {
         updateShading()
     }
 
+    /** Called on every step of a slider drag: one state update, and the save waits until it settles. */
     fun setParam(id: String, value: Float) {
-        val p = saveEditing { prof ->
-            val preset = prof.preset ?: return@saveEditing prof
-            prof.copy(params = prof.params + (preset to (prof.params[preset].orEmpty() + (id to value))))
+        val s = _state.value
+        val preset = s.profile.preset ?: return
+        val updated = s.profile.copy(params = s.profile.params + (preset to (s.profile.params[preset].orEmpty() + (id to value))))
+        _state.update { st ->
+            st.copy(profile = updated, params = st.params.map { if (it.id == id) it.copy(value = value) else it })
         }
-        _state.update { s -> s.copy(params = s.params.map { if (it.id == id) it.copy(value = value) else it }) }
-        if (editingActive && engineUp && p.preset != null) NativeEngine.nativeSetParameter(id, value)
+        saveSoon(s.editingKey, updated)
+        if (editingActive && engineUp) NativeEngine.nativeSetParameter(id, value)
     }
 
     fun resetParams() {
@@ -416,7 +440,9 @@ object Session {
 
     /** Create a profile for [pkg], starting from the default one. */
     fun createAppProfile(pkg: String) {
+        flushSaves()
         if (store.load(pkg) == null) store.save(pkg, profileFor(ProfileStore.DEFAULT))
+        _state.update { it.copy(appProfiles = store.appKeys().toSet()) }
         if (_state.value.foregroundPackage == pkg) {
             _state.update { it.copy(profileKey = pkg) }
             scope.launch { applyActive() }
@@ -425,12 +451,25 @@ object Session {
     }
 
     fun deleteAppProfile(pkg: String) {
+        pendingSaves.remove(pkg)
         store.remove(pkg)
+        _state.update { it.copy(appProfiles = store.appKeys().toSet()) }
         if (_state.value.profileKey == pkg) {
             _state.update { it.copy(profileKey = ProfileStore.DEFAULT) }
             scope.launch { applyActive() }
         }
         edit(ProfileStore.DEFAULT)
+    }
+
+    /** Waits up to ten minutes for a compile to finish; the engine's status then, or null. */
+    private suspend fun waitForCompile(): EngineStatus? {
+        repeat(1200) {
+            val s = withContext(Dispatchers.Default) { EngineStatus.parse(NativeEngine.nativeStatus()) } ?: return null
+            if (!s.running) return null
+            if (!s.compiling) return s
+            delay(500)
+        }
+        return null
     }
 
     /** The `shaders = N` count from a .slangp, for the loading bar; 0 if it can't be read. */
@@ -443,5 +482,7 @@ object Session {
     }.getOrDefault(0)
 
     private const val UNSET = "\u0000unset"
+    /** The engine's reply when a request outlasts its wait (see Client::request). */
+    private const val TIMED_OUT = "engine timed out"
     private const val KEY_NEUTRAL = "neutral_mode"
 }

@@ -108,10 +108,20 @@ class CaptureService : Service() {
     }
 
     private fun onEngineReady(mp: MediaProjection, surface: android.view.Surface, w: Int, h: Int) {
-        display = mp.createVirtualDisplay(
-            "Shaderlay", w, h, resources.displayMetrics.densityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, main,
-        )
+        // The projection can be revoked between consent and here (the screen locks, another
+        // app starts capturing); that throws or returns null rather than giving a display.
+        val vd = runCatching {
+            mp.createVirtualDisplay(
+                "Shaderlay", w, h, resources.displayMetrics.densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, main,
+            )
+        }.onFailure { Log.e(TAG, "createVirtualDisplay", it) }.getOrNull()
+        if (vd == null) {
+            surface.release()
+            fail("Screen capture stopped before it started. Try again.")
+            return
+        }
+        display = vd
         getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, main)
         running = true
         Session.onEngineStarted()
@@ -163,11 +173,16 @@ class CaptureService : Service() {
         val (w, h) = displaySize().let { if (swapped) it.second to it.first else it }
         if (w to h == size) return
         Log.i(TAG, "display resized to ${w}x$h")
-        size = w to h
         EngineThread.post {
+            // If the new buffer can't be made, the engine keeps the old one and `size` stays,
+            // so the next display change tries again.
             val surface = NativeEngine.nativeCaptureSurface(w, h) ?: return@post
             main.post {
-                if (display !== vd) return@post
+                if (display !== vd) {
+                    surface.release()
+                    return@post
+                }
+                size = w to h
                 vd.resize(w, h, resources.displayMetrics.densityDpi)
                 val old = vd.surface
                 vd.surface = surface

@@ -30,7 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.shaderlay.app.R
 
-/** True-black flat: elevation by lightness, colour only on data. */
+/** True-black flat: elevation by lightness, color only on data and "on" states. */
 object Ink {
     val ground = Color(0xFF000000)
     val surface = Color(0xFF111111)
@@ -41,9 +41,7 @@ object Ink {
     val faint = Color(0xFF949494)
     val nav = Color(0xFFBBBBBB)
 
-    /** P1 phosphor green: the one data hue (the game area, live status). Never on buttons or tabs. */
-    val phosphor = Color(0xFF5CF08A)
-    val phosphorDim = Color(0xFF13281A)
+    // The one hue for data and "on" states is the chosen icon color: AppIcon.current's hue.
     val negative = Color(0xFFE5566F)
     val negativeBg = Color(0xFF2C1A20)
 }

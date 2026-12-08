@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -71,10 +72,33 @@ class ShaderLibrary(private val context: Context) {
         val stamp = "${info.longVersionCode}-${info.lastUpdateTime}"
         val marker = File(bundledDir, MARKER)
         if (marker.exists() && marker.readText() == stamp) return
-        bundledDir.deleteRecursively()
-        copyAssets("shaders", bundledDir)
-        marker.writeText(stamp)
-        Log.i(TAG, "installed bundled shaders")
+        // Copied aside and swapped in whole: the shader in use may be read from here while
+        // this runs after an update, and must never be found half-deleted.
+        val tmp = File(root, "bundled.tmp")
+        tmp.deleteRecursively()
+        copyAssets("shaders", tmp)
+        File(tmp, MARKER).writeText(stamp)
+        if (swapIn(tmp, bundledDir)) Log.i(TAG, "installed bundled shaders") else Log.e(TAG, "couldn't install bundled shaders")
+    }
+
+    /**
+     * Replace [dest] with [fresh] by renaming, so readers see the old folder or the new one,
+     * never a mix. If the new one can't be moved in, the old one stays. Returns success.
+     */
+    private fun swapIn(fresh: File, dest: File): Boolean {
+        val old = File(dest.parentFile, "${dest.name}.old")
+        old.deleteRecursively()
+        if (dest.exists() && !dest.renameTo(old)) {
+            fresh.deleteRecursively()
+            return false
+        }
+        if (!fresh.renameTo(dest)) {
+            old.renameTo(dest)
+            fresh.deleteRecursively()
+            return false
+        }
+        old.deleteRecursively()
+        return true
     }
 
     private fun copyAssets(path: String, dest: File) {
@@ -136,6 +160,8 @@ class ShaderLibrary(private val context: Context) {
         onPreset: () -> Unit = {},
         progress: (Long, Long) -> Unit,
     ): String? = withContext(Dispatchers.IO) {
+        // One at a time: every download unpacks into the same temporary folder.
+        if (!downloadLock.tryLock()) return@withContext "A download is already running"
         val tmp = File(root, "full.tmp")
         tmp.deleteRecursively()
         tmp.mkdirs()
@@ -153,6 +179,8 @@ class ShaderLibrary(private val context: Context) {
             }
             ZipInputStream(counting.buffered()).use { zip ->
                 val base = tmp.canonicalPath
+                var unpacked = 0L
+                val buffer = ByteArray(64 * 1024)
                 while (true) {
                     val e = zip.nextEntry ?: break
                     // Strip the top-level "slang-shaders-master/" folder.
@@ -162,14 +190,23 @@ class ShaderLibrary(private val context: Context) {
                     if (!out.canonicalPath.startsWith(base + File.separator)) continue
                     if (e.isDirectory) out.mkdirs() else {
                         out.parentFile?.mkdirs()
-                        out.outputStream().use { zip.copyTo(it) }
+                        out.outputStream().use { o ->
+                            while (true) {
+                                val n = zip.read(buffer)
+                                if (n < 0) break
+                                // Far above the real library's size; stops a runaway archive.
+                                unpacked += n
+                                if (unpacked > MAX_LIBRARY_BYTES) throw IllegalStateException("the library unpacks to over ${MAX_LIBRARY_BYTES / 1_000_000} MB")
+                                o.write(buffer, 0, n)
+                            }
+                        }
                         if (out.extension == "slangp") onPreset()
                     }
                 }
             }
             File(tmp, MARKER).writeText(url)
-            fullDir.deleteRecursively()
-            if (!tmp.renameTo(fullDir)) return@withContext "Couldn't install the library"
+            // Renamed in whole; a failed swap keeps the library already installed.
+            if (!swapIn(tmp, fullDir)) return@withContext "Couldn't install the library"
             rescan()
             null
         } catch (e: java.net.UnknownHostException) {
@@ -180,8 +217,11 @@ class ShaderLibrary(private val context: Context) {
             "Download failed: ${e.message}"
         } finally {
             tmp.deleteRecursively()
+            downloadLock.unlock()
         }
     }
+
+    private val downloadLock = Mutex()
 
     suspend fun removeFull() = withContext(Dispatchers.IO) {
         fullDir.deleteRecursively()
@@ -191,11 +231,17 @@ class ShaderLibrary(private val context: Context) {
     /** Copy a user-picked folder (e.g. RetroArch's shaders folder) into app storage. */
     suspend fun importFolder(tree: Uri): String? = withContext(Dispatchers.IO) {
         val doc = DocumentFile.fromTreeUri(context, tree) ?: return@withContext "Couldn't open that folder"
-        val name = safeName(doc.name ?: "folder") ?: "folder"
-        val dest = File(importedDir, name)
+        val base0 = safeName(doc.name ?: "folder") ?: "folder"
         importedDir.mkdirs()
-        val base = dest.canonicalPath + File.separator
-        dest.deleteRecursively()
+        // Two folders can share a name (two called "shaders"); the second gets "shaders (2)"
+        // rather than replacing the first.
+        val name = generateSequence(1) { it + 1 }.map { if (it == 1) base0 else "$base0 ($it)" }
+            .first { !File(importedDir, it).exists() }
+        val dest = File(importedDir, name)
+        // Copied aside first, so a failed import leaves nothing half-made behind.
+        val work = File(root, "import.tmp")
+        work.deleteRecursively()
+        val base = work.canonicalPath + File.separator
         var count = 0
         var total = 0L
         fun copy(d: DocumentFile, to: File, depth: Int) {
@@ -219,13 +265,17 @@ class ShaderLibrary(private val context: Context) {
             }
         }
         try {
-            copy(doc, dest, 0)
+            copy(doc, work, 0)
         } catch (e: Exception) {
-            dest.deleteRecursively()
+            work.deleteRecursively()
             return@withContext "Import failed: ${e.message}"
         }
+        if (!work.renameTo(dest)) {
+            work.deleteRecursively()
+            return@withContext "Import failed: couldn't save the folder"
+        }
         rescan()
-        if (presets.value.none { it.source == Source.Imported && it.path.startsWith(dest.path) }) {
+        if (presets.value.none { it.source == Source.Imported && it.path.startsWith(dest.path + File.separator) }) {
             "No .slangp presets found in $name ($count files copied)"
         } else null
     }
@@ -248,6 +298,7 @@ class ShaderLibrary(private val context: Context) {
         private const val MARKER = ".installed"
         private const val MAX_DEPTH = 12
         private const val MAX_IMPORT_BYTES = 300_000_000L
+        private const val MAX_LIBRARY_BYTES = 1_000_000_000L
 
         /** Files a slang preset can reference: presets, shader sources, includes, LUT images. */
         private val SHADER_FILES = setOf("slangp", "slang", "inc", "h", "glsl", "png", "jpg", "jpeg", "bmp", "tga")

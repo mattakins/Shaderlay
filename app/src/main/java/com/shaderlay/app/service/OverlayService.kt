@@ -47,7 +47,6 @@ class OverlayService : AccessibilityService() {
     /** Read on the engine thread too, to skip a detach once a newer overlay has attached. */
     @Volatile private var overlay: Dialog? = null
     private var params: WindowManager.LayoutParams? = null
-    private var excluded = false
 
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayChanged(displayId: Int) {
@@ -83,10 +82,16 @@ class OverlayService : AccessibilityService() {
     private val activityCache = HashMap<String, Boolean>()
 
     private fun isActivity(pkg: String, cls: String): Boolean = activityCache.getOrPut("$pkg/$cls") {
-        runCatching { packageManager.getActivityInfo(android.content.ComponentName(pkg, cls), 0) }
+        val pm = packageManager
+        runCatching { pm.getActivityInfo(android.content.ComponentName(pkg, cls), 0) }
             .map { true }
-            // A package we can't see into: views and widgets are framework classes, activities aren't.
-            .getOrElse { !cls.startsWith("android.") }
+            .getOrElse {
+                // A package we can see but no such activity: a dialog or floating window, not an
+                // app switch. A package hidden from us: guess, as views and widgets are framework
+                // classes and activities aren't.
+                val visible = runCatching { pm.getPackageInfo(pkg, 0) }.isSuccess
+                !visible && !cls.startsWith("android.")
+            }
     }
 
     override fun onInterrupt() = Unit
@@ -166,8 +171,7 @@ class OverlayService : AccessibilityService() {
 
             override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
                 if (overlay !== dialog) return
-                excluded = CaptureExclusion.apply(decor, null, true)
-                if (!excluded) {
+                if (!CaptureExclusion.apply(decor, true)) {
                     // Without exclusion the shader would shade its own output in a loop.
                     Log.e(TAG, "couldn't exclude overlay from capture; not drawing")
                     Session.onOverlayUnsupported()
@@ -220,9 +224,10 @@ class OverlayService : AccessibilityService() {
         val dialog = overlay ?: return
         overlay = null
         // Removing a window doesn't report a taken surface as destroyed, so let the engine go
-        // first; the window then fades out on its last frame.
+        // first; the window then fades out on its last frame. Always detach: an overlay shown
+        // again right away attaches its own surface after this on the same thread.
         EngineThread.post {
-            if (overlay == null) NativeEngine.nativeSetOutput(null, 0, 0)
+            NativeEngine.nativeSetOutput(null, 0, 0)
             main.post { runCatching { dialog.dismiss() } }
         }
     }
@@ -251,28 +256,37 @@ class OverlayService : AccessibilityService() {
         scope?.launch {
             val name = "Shaderlay_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date()) + ".png"
             val err = withContext(Dispatchers.IO) {
-                val tmp = File.createTempFile("snapshot", ".png", cacheDir)
-                try {
-                    NativeEngine.nativeSnapshot(tmp.absolutePath)?.let { return@withContext it }
-                    val values = ContentValues().apply {
-                        put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Shaderlay")
-                    }
-                    val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-                        ?: return@withContext "couldn't create the image file"
-                    val out = contentResolver.openOutputStream(uri)
-                    if (out == null) {
-                        contentResolver.delete(uri, null, null)
-                        return@withContext "couldn't write the image file"
-                    }
-                    out.use { o -> tmp.inputStream().use { it.copyTo(o) } }
-                    null
-                } finally {
-                    tmp.delete()
-                }
+                runCatching { writeSnapshot(name) }.getOrElse { it.message ?: "couldn't save the image" }
             }
             toast(err?.let { "Screenshot failed: $it" } ?: "Saved to Pictures/Shaderlay")
+        }
+    }
+
+    /** Saves the shaded frame to Pictures/Shaderlay; an error message, or null. Throws on IO failure. */
+    private fun writeSnapshot(name: String): String? {
+        val tmp = File.createTempFile("snapshot", ".png", cacheDir)
+        try {
+            NativeEngine.nativeSnapshot(tmp.absolutePath)?.let { return it }
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Shaderlay")
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return "couldn't create the image file"
+            try {
+                val out = contentResolver.openOutputStream(uri) ?: return "couldn't write the image file".also {
+                    contentResolver.delete(uri, null, null)
+                }
+                out.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+            } catch (e: Exception) {
+                // Don't leave an empty image behind in the gallery.
+                runCatching { contentResolver.delete(uri, null, null) }
+                throw e
+            }
+            return null
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -287,14 +301,14 @@ class OverlayService : AccessibilityService() {
             // Freeze the shaded frame, let capture see the overlay, screenshot, then restore.
             NativeEngine.nativeSetPaused(true)
             try {
-                CaptureExclusion.apply(frame, null, false)
+                CaptureExclusion.apply(frame, false)
                 delay(120)
                 performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT)
                 delay(1500)
             } finally {
                 // Always restore, even if cancelled: otherwise the shader would shade itself.
                 withContext(NonCancellable) {
-                    overlay?.window?.decorView?.let { CaptureExclusion.apply(it, null, true) }
+                    overlay?.window?.decorView?.let { CaptureExclusion.apply(it, true) }
                     delay(100)
                     NativeEngine.nativeSetPaused(false)
                 }

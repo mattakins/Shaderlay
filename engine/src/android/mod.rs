@@ -63,19 +63,23 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeStart(
     mut env: JNIEnv,
     _this: JObject,
 ) -> jstring {
-    let mut slot = ENGINE.lock().unwrap();
-    if slot.is_some() {
-        return std::ptr::null_mut();
+    {
+        let mut slot = ENGINE.lock().unwrap();
+        if slot.as_ref().is_some_and(Handle::alive) {
+            return std::ptr::null_mut();
+        }
+        // A handle whose render thread died (it caught a panic) is replaced; dropping it joins
+        // a thread that has already ended.
+        drop(slot.take());
     }
+    // EGL setup takes a while; don't hold the lock through it, or calls from the main thread
+    // (config, sensors) wait on it. Starts come from one thread, so nothing races in between.
     match Handle::start() {
         Ok(h) => {
-            *slot = Some(h);
+            ENGINE.lock().unwrap().get_or_insert(h);
             std::ptr::null_mut()
         }
-        Err(e) => {
-            drop(slot);
-            to_jstring(&mut env, Some(format!("{e:#}")))
-        }
+        Err(e) => to_jstring(&mut env, Some(format!("{e:#}"))),
     }
 }
 
@@ -302,7 +306,9 @@ pub extern "system" fn Java_com_shaderlay_app_engine_NativeEngine_nativeIsRunnin
     _env: JNIEnv,
     _this: JObject,
 ) -> jboolean {
-    if ENGINE.lock().unwrap().is_some() {
+    // Running means the render thread is alive, not just that a handle exists: after a panic
+    // the handle stays until the next start replaces it.
+    if ENGINE.lock().unwrap().as_ref().is_some_and(Handle::alive) {
         JNI_TRUE
     } else {
         JNI_FALSE

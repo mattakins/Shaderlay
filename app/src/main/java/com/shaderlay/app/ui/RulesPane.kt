@@ -6,6 +6,7 @@ import com.shaderlay.app.core.AppIcon
 import com.shaderlay.app.core.AppKind
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -99,7 +100,7 @@ fun RulesPane(
             apps?.let { list -> onShadedCount(list.count { a -> rules.shades(a.pkg) { _ -> a.game } }) }
         }
     }
-    val profiles = remember(state.editingKey, state.profile) { Session.appProfiles().toSet() }
+    val profiles = state.appProfiles
     val list = apps
     val q = query.trim().lowercase()
     val shown = remember(list, q) {
@@ -120,11 +121,14 @@ fun RulesPane(
         Spacer(Modifier.height(14.dp))
         SearchField(query, "Search apps") { query = it }
         Spacer(Modifier.height(6.dp))
-        if (list == null) {
+        AnimatedVisibility(list == null, enter = fadeIn(), exit = fadeOut()) {
             Text("Finding your apps…", style = Type.body.copy(color = Ink.muted), modifier = Modifier.padding(vertical = 16.dp))
-            return@Column
         }
+        if (list == null) return@Column
         val (games, others) = shown.partition { it.game }
+        // The list fades in when the apps arrive rather than replacing the line above at once.
+        val arrived = remember { MutableTransitionState(false).apply { targetState = true } }
+        AnimatedVisibility(arrived, enter = fadeIn(), modifier = Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize()) {
             if (games.isNotEmpty()) {
                 item(key = "h:games") { GroupLabel("Games and emulators") }
@@ -138,6 +142,7 @@ fun RulesPane(
                 item { Text("No app matches “$query”.", style = Type.body.copy(color = Ink.muted), modifier = Modifier.padding(vertical = 16.dp)) }
             }
             item { Spacer(Modifier.height(16.dp)) }
+        }
         }
     }
 }
@@ -188,7 +193,9 @@ private fun AppRow(app: InstalledApp, shaded: Boolean, ownSettings: Boolean, per
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(app.label, style = Type.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (ownSettings) Text("Own shader settings", style = Type.small)
+            AnimatedVisibility(ownSettings, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+                Text("Own shader settings", style = Type.small)
+            }
         }
         // Per-app shader settings: start, edit or remove them.
         if (perAppSettings) Box {

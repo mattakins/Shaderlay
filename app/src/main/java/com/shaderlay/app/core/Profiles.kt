@@ -55,7 +55,6 @@ data class AreaConfig(
     }
 }
 
-/** Which apps the overlay shades. Each mode keeps its own list, so switching modes loses nothing. */
 /**
  * Which apps get shaded. An app the player has switched is remembered on or off; any other
  * app (one installed later, say) is shaded if it's a game or an emulator.
@@ -85,26 +84,16 @@ data class Rules(
         private const val KEY_ON = "rules_on"
         private const val KEY_OFF = "rules_off"
 
-        // Before: a choice of "every app except" or "only apps I pick".
-        private const val OLD_ONLY = "rules_only_picked"
-        private const val OLD_SKIPPED = "rules_skipped"
-        private const val OLD_PICKED = "rules_picked"
-
-        /** Saved rules, or null if none were saved yet. */
-        fun load(prefs: android.content.SharedPreferences): Rules? {
+        /** Saved rules; none saved yet means no app has been switched. */
+        fun load(prefs: android.content.SharedPreferences): Rules {
             fun set(key: String) = prefs.getStringSet(key, null)?.toSet().orEmpty()
-            if (prefs.contains(KEY_ON)) return Rules(on = set(KEY_ON), off = set(KEY_OFF))
-            if (!prefs.contains(OLD_ONLY)) return null
-            // The apps switched either way carry over as they were.
-            return Rules(on = set(OLD_PICKED), off = set(OLD_SKIPPED) - set(OLD_PICKED))
+            return Rules(on = set(KEY_ON), off = set(KEY_OFF))
         }
     }
 }
 
 /** Shader settings for one app, or the default for all apps. */
 data class Profile(
-    /** Older builds switched apps off here; now only read once to carry that over to [Rules]. */
-    val enabled: Boolean = true,
     val preset: String? = null,
     /** Parameter overrides per preset path. */
     val params: Map<String, Map<String, Float>> = emptyMap(),
@@ -113,7 +102,6 @@ data class Profile(
     fun paramsFor(preset: String?): Map<String, Float> = preset?.let { params[it] } ?: emptyMap()
 
     fun toJson(): JSONObject = JSONObject().apply {
-        put("enabled", enabled)
         preset?.let { put("preset", it) }
         put("config", config.toJson())
         val p = JSONObject()
@@ -136,7 +124,6 @@ data class Profile(
                 }
             }
             return Profile(
-                enabled = o.optBoolean("enabled", true),
                 preset = if (o.has("preset")) o.getString("preset") else null,
                 params = params,
                 config = AreaConfig.fromJson(o.optJSONObject("config")),

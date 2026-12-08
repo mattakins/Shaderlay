@@ -293,7 +293,11 @@ impl Detection {
 }
 
 pub fn detect(f: &Frame, threshold: u8) -> Option<Detection> {
-    let found = content_rect(f, threshold)?;
+    detect_in(f, content_rect(f, threshold)?)
+}
+
+/// [detect] for a content rect already found, so a caller that also needs the rect scans once.
+pub fn detect_in(f: &Frame, found: Rect) -> Option<Detection> {
     let (tx, ty) = transitions(f, found);
     let (xs, ys) = (axis_scales(&tx), axis_scales(&ty));
     if xs.is_empty() || ys.is_empty() {

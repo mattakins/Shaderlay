@@ -14,8 +14,15 @@ class ProjectionActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState != null) return
         val mpm = getSystemService(MediaProjectionManager::class.java)
+        // Android 14 offers "a single app" too; shading needs the whole screen, and picking an
+        // app would leave every other shaded app with a stale picture.
+        val intent = if (android.os.Build.VERSION.SDK_INT >= 34) {
+            mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+        } else {
+            mpm.createScreenCaptureIntent()
+        }
         @Suppress("DEPRECATION")
-        startActivityForResult(mpm.createScreenCaptureIntent(), REQUEST)
+        startActivityForResult(intent, REQUEST)
     }
 
     @Deprecated("Deprecated in Java")

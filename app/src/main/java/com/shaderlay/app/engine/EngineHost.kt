@@ -43,16 +43,31 @@ object EngineHost {
     }
 
     private fun ensureStarted(): String? {
+        pendingStop?.cancel(false)
+        pendingStop = null
         if (NativeEngine.nativeIsRunning()) return null
         val error = NativeEngine.nativeStart()
         if (error == null) main.post { Session.onEngineUp(true) }
         return error
     }
 
+    /** A stop waiting out [LINGER_MS]; cancelled if the engine is wanted again first. */
+    private var pendingStop: java.util.concurrent.ScheduledFuture<*>? = null
+
+    /**
+     * Stops the engine once nothing has used it for a few seconds, so leaving the preview for a
+     * moment (switching tabs on a small screen) doesn't throw away a compiled shader.
+     */
     private fun stopIfUnused() {
-        if (capture || previewSurface != null || !NativeEngine.nativeIsRunning()) return
-        // Joins the render thread, which may be mid-compile.
-        NativeEngine.nativeStop()
-        main.post { Session.onEngineUp(false) }
+        if (capture || previewSurface != null || pendingStop != null) return
+        pendingStop = EngineThread.postDelayed(LINGER_MS) {
+            pendingStop = null
+            if (capture || previewSurface != null || !NativeEngine.nativeIsRunning()) return@postDelayed
+            // Joins the render thread, which may be mid-compile.
+            NativeEngine.nativeStop()
+            main.post { Session.onEngineUp(false) }
+        }
     }
+
+    private const val LINGER_MS = 10_000L
 }

@@ -231,7 +231,7 @@ private fun TopBar(state: SessionState, ready: Boolean, compact: Boolean, page: 
     val appsDetail = if (state.editingKey == ProfileStore.DEFAULT) {
         "Where it shades"
     } else {
-        "Editing ${appLabel(context, state.editingKey)}"
+        "Editing ${rememberAppLabel(state.editingKey)}"
     }
     Row(Modifier.fillMaxWidth().height(if (compact) 60.dp else 68.dp), verticalAlignment = Alignment.CenterVertically) {
         LogoMenu(
@@ -315,9 +315,12 @@ private fun appLabel(context: Context, pkg: String): String = runCatching {
     pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
 }.getOrDefault(pkg)
 
-private fun isLaunchable(context: Context, pkg: String): Boolean =
-    context.packageManager.getLaunchIntentForPackage(pkg) != null &&
-        !pkg.contains("launcher") && pkg != context.packageName
+/** An app's name, looked up once per package rather than on every recomposition. */
+@Composable
+private fun rememberAppLabel(pkg: String): String {
+    val context = LocalContext.current
+    return remember(pkg) { appLabel(context, pkg) }
+}
 
 
 /** Scales down a little under the finger or the A button, and springs back on release. */
@@ -460,7 +463,7 @@ private fun NowShading(state: SessionState, presets: List<Preset>, previewMax: I
                     else -> "Preset file missing"
                 },
                 // With the All apps button gone, say here when one app's own settings are on show.
-                if (state.editingKey != ProfileStore.DEFAULT) "${appLabel(context, state.editingKey)} only" else null,
+                if (state.editingKey != ProfileStore.DEFAULT) "${rememberAppLabel(state.editingKey)} only" else null,
             ).joinToString(" · ")
             Crossfade(line.startsWith("Compiling"), label = "line") { compiling ->
                 Text(line, style = Type.small.copy(color = if (compiling) Ink.text else Ink.muted), maxLines = 1)
@@ -567,7 +570,7 @@ private fun ProfileNote(state: SessionState) {
         exit = shrinkVertically() + fadeOut(),
     ) {
         Text(
-            "These apply only in ${appLabel(context, state.editingKey)}.",
+            "These apply only in ${rememberAppLabel(state.editingKey)}.",
             style = Type.body.copy(color = Ink.muted),
         )
     }
@@ -779,6 +782,9 @@ private fun FolderChips(options: List<Triple<String?, String, Int>>, selected: S
     }
 }
 
+/** A group heading in the shader list: a unique [key] and the [label] shown. */
+private class Header(val key: String, val label: String)
+
 private fun topFolder(p: Preset) = p.category.substringBefore('/')
 
 private fun subFolder(p: Preset) = p.category.substringAfter('/', "").substringBefore('/')
@@ -826,12 +832,14 @@ internal fun PresetList(
     // recomposition: thousands of presets make this slow.
     val rows: List<Any> = remember(filtered) {
         buildList {
-            var lastHeader: String? = null
+            // Grouped by the raw source and folder, which are sorted together and so unique;
+            // pretty names aren't ("my-shaders" and "my_shaders" read the same).
+            var lastKey: String? = null
             for (p in filtered) {
-                val header = prettyCategory(p)
-                if (header != lastHeader) {
-                    lastHeader = header
-                    add(header)
+                val key = "${p.source}/${p.category}"
+                if (key != lastKey) {
+                    lastKey = key
+                    add(Header(key, prettyCategory(p)))
                 }
                 add(p)
             }
@@ -855,13 +863,13 @@ internal fun PresetList(
             }
             items(
                 rows,
-                key = { if (it is Preset) it.path else "h:$it" },
+                key = { if (it is Preset) it.path else "h:${(it as Header).key}" },
                 contentType = { if (it is Preset) 1 else 0 },
             ) { row ->
                 if (row is Preset) {
                     PresetRow(row.name, null, selected == row.path, exitRight) { Session.selectPreset(row.path) }
                 } else {
-                    Text(row as String, style = Type.small, modifier = Modifier.padding(start = 12.dp, top = 18.dp, bottom = 4.dp))
+                    Text((row as Header).label, style = Type.small, modifier = Modifier.padding(start = 12.dp, top = 18.dp, bottom = 4.dp))
                 }
             }
             if (filtered.isEmpty()) {
@@ -967,11 +975,19 @@ private fun PresetRow(name: String, detail: String?, selected: Boolean, exitRigh
 
 @Composable
 private fun ParamList(state: SessionState) {
-    Column(Modifier.padding(horizontal = 12.dp)) {
-        when {
-            state.profile.preset == null -> Hint("Pick a shader to see its settings.")
-            state.paramsError != null -> Hint(state.paramsError)
-            state.params.isEmpty() -> Hint("This shader has no settings.")
+    // Fades between "no shader", an error, "no settings" and the list rather than swapping.
+    val mode = when {
+        state.profile.preset == null -> 0
+        state.paramsError != null -> 1
+        state.params.isEmpty() -> 2
+        else -> 3
+    }
+    Crossfade(mode, label = "params", modifier = Modifier.padding(horizontal = 12.dp)) { m ->
+    Column {
+        when (m) {
+            0 -> Hint("Pick a shader to see its settings.")
+            1 -> Hint(state.paramsError.orEmpty())
+            2 -> Hint("This shader has no settings.")
             else -> {
                 val changed = state.params.count { it.value != it.initial }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -984,13 +1000,15 @@ private fun ParamList(state: SessionState) {
                         TextAction("Reset all") { Session.resetParams() }
                     }
                 }
-                val prefix = remember(state.params) { commonPrefix(state.params) }
+                // Keyed on the preset, not the values, which change on every slider step.
+                val prefix = remember(state.profile.preset, state.params.size) { commonPrefix(state.params) }
                 LazyColumn(Modifier.fillMaxSize()) {
                     items(state.params, key = { it.id }) { ParamRow(it, prefix) }
                     item { Spacer(Modifier.height(16.dp)) }
                 }
             }
         }
+    }
     }
 }
 
@@ -1030,7 +1048,8 @@ private fun ParamRow(p: ShaderParam, prefix: String) {
         return
     }
 
-    val stepCount = if (p.step > 0f) ((p.maximum - p.minimum) / p.step).toInt() - 1 else 0
+    // Rounded, not truncated: 1.0 / 0.1 is 9.999… in floats.
+    val stepCount = if (p.step > 0f) ((p.maximum - p.minimum) / p.step).roundToInt() - 1 else 0
     Column(Modifier.padding(top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(name, style = Type.body, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -1099,7 +1118,9 @@ private fun LibraryPane(library: ShaderLibrary, onImportFolder: () -> Unit, mess
                 "Full libretro library",
                 if (hasFull) "${counts[Source.Full] ?: 0} presets installed" else "About 2,600 presets · 55 MB download",
             ) {
-                if (hasFull && !running) TextAction("Remove") { scope.launch { library.removeFull(); hasFull = false } }
+                AnimatedVisibility(hasFull && !running, enter = fadeIn(), exit = fadeOut()) {
+                    TextAction("Remove") { scope.launch { library.removeFull(); hasFull = false } }
+                }
                 SecondaryPill(if (hasFull) "Update" else "Download", enabled = !running) {
                     library.startFullDownload { err -> messages.value = err ?: "Full library installed" }
                 }

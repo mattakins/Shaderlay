@@ -17,6 +17,9 @@ class ShaderlayApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // The debug test pattern runs in its own process and needs none of this; starting it
+        // there would also have two processes installing the bundled shaders at once.
+        if (getProcessName() != packageName) return
         NativeEngine.nativeInit(cacheDir.absolutePath)
         Session.init(this)
         AppIcon.init(this)

@@ -3,7 +3,6 @@ package com.shaderlay.app.service
 import android.os.Build
 import android.util.Log
 import android.view.SurfaceControl
-import android.view.SurfaceView
 import android.view.View
 import org.lsposed.hiddenapibypass.HiddenApiBypass
 
@@ -25,8 +24,8 @@ object CaptureExclusion {
 
     val supported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    /** Apply to the window hosting [root] and to [surfaceView]'s own layer. Returns true on success. */
-    fun apply(root: View, surfaceView: SurfaceView?, skip: Boolean): Boolean {
+    /** Apply to the window hosting [root]. Returns true on success. */
+    fun apply(root: View, skip: Boolean): Boolean {
         if (!supported) return false
         unlock()
         var ok = false
@@ -35,7 +34,6 @@ object CaptureExclusion {
             val sc = vri?.javaClass?.getMethod("getSurfaceControl")?.invoke(vri) as SurfaceControl?
             if (sc != null && sc.isValid) ok = set(sc, skip)
         }.onFailure { Log.w(TAG, "window layer: $it") }
-        surfaceView?.surfaceControl?.takeIf { it.isValid }?.let { ok = set(it, skip) && ok }
         return ok
     }
 

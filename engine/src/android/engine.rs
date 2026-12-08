@@ -85,6 +85,9 @@ pub struct Status {
     pub native_estimated: bool,
     pub output_rect: Option<Rect>,
     pub preset: Option<String>,
+    /// Whether the loaded preset reads the motion sensors; for a caller whose load request
+    /// timed out and learns the outcome from the status instead.
+    pub uses_sensors: bool,
     pub error: Option<String>,
     pub fps: f32,
     pub frame_ms: f32,
@@ -245,6 +248,11 @@ pub struct Handle {
 }
 
 impl Handle {
+    /// Whether the render thread is still running; false once it has caught a panic and ended.
+    pub fn alive(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
     pub fn start() -> Result<Self> {
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
@@ -321,6 +329,9 @@ struct Output {
 struct Engine {
     tx: Sender<Cmd>,
     status: Arc<Mutex<Status>>,
+    /// Before `egl`: fields drop in order, and if the render thread panics the detector's
+    /// worker must stop reading mapped GL memory before the context goes away.
+    detector: Detector,
     egl: Egl,
     gl: Arc<glow::Context>,
     gfx: Gfx,
@@ -336,7 +347,6 @@ struct Engine {
     source: Option<Target>,
     shaded: Option<Target>,
     probe: Option<Target>,
-    detector: Detector,
     /// Pixel buffer for asynchronous probe readback, and its size in bytes.
     probe_pbo: Option<(glow::Buffer, i32)>,
     native_estimated: bool,
@@ -463,21 +473,41 @@ impl Engine {
     }
 
     fn run(&mut self, rx: Receiver<Cmd>) {
+        // When the next timed redraw is due. A deadline rather than a fresh timeout per wait, so
+        // a stream of commands (capture frames while the preview shows) can't hold it off.
+        let mut due: Option<Instant> = None;
         loop {
             let cmd = match self.tick() {
-                Some(t) => match rx.recv_timeout(t) {
-                    Ok(cmd) => cmd,
-                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                Some(t) => {
+                    let now = Instant::now();
+                    let at = *due.get_or_insert(now + t);
+                    if at <= now {
+                        due = None;
                         self.redraw();
                         continue;
                     }
-                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                },
-                None => match rx.recv() {
-                    Ok(cmd) => cmd,
-                    Err(_) => break,
-                },
+                    match rx.recv_timeout(at - now) {
+                        Ok(cmd) => cmd,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            due = None;
+                            self.redraw();
+                            continue;
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                None => {
+                    due = None;
+                    match rx.recv() {
+                        Ok(cmd) => cmd,
+                        Err(_) => break,
+                    }
+                }
             };
+            // A capture frame redraws the overlay itself; only the preview keeps its own clock.
+            if matches!(cmd, Cmd::FrameAvailable) && !self.preview_active() {
+                due = None;
+            }
             let result = match cmd {
                 Cmd::Quit => break,
                 Cmd::FrameAvailable => {
@@ -522,6 +552,18 @@ impl Engine {
         let now = Instant::now();
         self.next_probe = now;
         self.settle_until = now + Duration::from_secs(3);
+        // Only probes clear a rotation mismatch, so start over with detection: in another app,
+        // or with a fixed area where nothing probes, a stale one would blank the overlay for good.
+        self.clear_rotation();
+    }
+
+    fn clear_rotation(&mut self) {
+        self.rotation_seen = 0;
+        self.rotation_clear = 0;
+        if self.rotation_mismatch {
+            self.rotation_mismatch = false;
+            self.status.lock().unwrap().rotation_mismatch = false;
+        }
     }
 
     fn handle(&mut self, cmd: Cmd) {
@@ -533,6 +575,8 @@ impl Engine {
                 if let Err(e) = self.set_output(out) {
                     log::error!("output: {e:#}");
                     self.status.lock().unwrap().error = Some(format!("{e:#}"));
+                    // Cleared by the next good frame, so a passing failure doesn't stick.
+                    self.frame_error = true;
                 }
                 let _ = reply.send(());
             }
@@ -577,6 +621,8 @@ impl Engine {
             Cmd::Preview(out, reply) => {
                 if let Err(e) = self.set_preview(out) {
                     log::error!("preview: {e:#}");
+                    self.status.lock().unwrap().error = Some(format!("{e:#}"));
+                    self.frame_error = true;
                 }
                 let _ = reply.send(());
             }
@@ -669,31 +715,7 @@ impl Engine {
             Self::ensure_target(&mut self.preview_shaded, &self.gl, shade.w.max(1), shade.h.max(1))?;
             let shaded = self.preview_shaded.as_ref().unwrap();
             let src = self.preview_src.as_ref().unwrap();
-            let input = GLImage {
-                handle: Some(src.tex),
-                format: glow::RGBA8,
-                size: Size::new(sw as u32, sh as u32),
-            };
-            let output = GLImage {
-                handle: Some(shaded.tex),
-                format: glow::RGBA8,
-                size: Size::new(shaded.w as u32, shaded.h as u32),
-            };
-            let viewport = Viewport::new_render_target_sized_origin(&output, None).map_err(|e| anyhow!("{e:?}"))?;
-            let s = *self.sensors.lock().unwrap();
-            let options = FrameOptions {
-                gyroscope: s.gyroscope,
-                accelerometer: s.accelerometer,
-                accelerometer_rest: s.accelerometer_rest,
-                frametime_delta: 33,
-                frames_per_second: 30.0,
-                ..FrameOptions::default()
-            };
-            unsafe {
-                chain
-                    .frame(&input, &viewport, self.preview_frame as usize, Some(&options))
-                    .map_err(|e| anyhow!("{e}"))?;
-            }
+            Self::shade(chain, &self.sensors, src, shaded, self.preview_frame as usize, 33, 30.0)?;
             shaded.tex
         } else {
             self.preview_src.as_ref().unwrap().tex
@@ -703,16 +725,50 @@ impl Engine {
             let smooth = smooth && self.chain.is_some();
             self.gfx.composite(&self.gl, Some(shown), (pw, ph), dst, [0.0, 0.0, 0.0, 1.0], smooth);
         }
-        self.egl.swap(surface)
+        self.egl.swap(surface)?;
+        if self.frame_error {
+            self.status.lock().unwrap().error = None;
+            self.frame_error = false;
+        }
+        Ok(())
+    }
+
+    /// Runs the filter chain from `src` into `dst`, for the overlay and the preview alike.
+    fn shade(
+        chain: &mut FilterChain,
+        sensors: &Mutex<Sensors>,
+        src: &Target,
+        dst: &Target,
+        frame: usize,
+        delta_ms: u32,
+        fps: f32,
+    ) -> Result<()> {
+        let image = |t: &Target| GLImage {
+            handle: Some(t.tex),
+            format: glow::RGBA8,
+            size: Size::new(t.w as u32, t.h as u32),
+        };
+        let (input, output) = (image(src), image(dst));
+        let viewport = Viewport::new_render_target_sized_origin(&output, None).map_err(|e| anyhow!("{e:?}"))?;
+        let s = *sensors.lock().unwrap();
+        let options = FrameOptions {
+            gyroscope: s.gyroscope,
+            accelerometer: s.accelerometer,
+            accelerometer_rest: s.accelerometer_rest,
+            frametime_delta: delta_ms,
+            frames_per_second: fps,
+            ..FrameOptions::default()
+        };
+        unsafe {
+            chain
+                .frame(&input, &viewport, frame, Some(&options))
+                .map_err(|e| anyhow!("{e}"))?;
+        }
+        Ok(())
     }
 
     fn set_capture(&mut self, w: i32, h: i32) -> Result<NativeWindow> {
-        // The virtual display still targets the old reader until the app points it at the
-        // new one; keep the old one alive until the new one delivers a frame.
-        if let Some(old) = self.capture.take() {
-            self.retire(old);
-        }
-        self.has_frame = false;
+        // The new reader comes first: if it can't be made, the current one keeps capturing.
         let usage = HardwareBufferUsage::GPU_SAMPLED_IMAGE;
         let mut reader = ImageReader::new_with_usage(w, h, ImageFormat::RGBA_8888, usage, 4)
             .context("AImageReader_newWithUsage")?;
@@ -725,6 +781,12 @@ impl Engine {
             }))
             .context("set_image_listener")?;
         let window = reader.window().context("AImageReader_getWindow")?;
+        // The virtual display still targets the old reader until the app points it at the
+        // new one; keep the old one alive until the new one delivers a frame.
+        if let Some(old) = self.capture.take() {
+            self.retire(old);
+        }
+        self.has_frame = false;
         self.capture = Some(Capture {
             reader,
             w,
@@ -801,7 +863,11 @@ impl Engine {
         self.chain = None;
         self.preset = None;
         self.uses_sensors = false;
-        self.status.lock().unwrap().preset = None;
+        {
+            let mut st = self.status.lock().unwrap();
+            st.preset = None;
+            st.uses_sensors = false;
+        }
         let Some(path) = path else {
             return Ok((Vec::new(), false));
         };
@@ -880,7 +946,11 @@ impl Engine {
         params.sort_by(|a, b| a.id.cmp(&b.id));
         self.preset = Some(path.to_path_buf());
         self.uses_sensors = sensors;
-        self.status.lock().unwrap().preset = Some(path.display().to_string());
+        {
+            let mut st = self.status.lock().unwrap();
+            st.preset = Some(path.display().to_string());
+            st.uses_sensors = sensors;
+        }
         Ok((params, sensors))
     }
 
@@ -1176,7 +1246,7 @@ impl Engine {
         let (area, native) = self.game_area()?;
         let probe_ms = probe_start.elapsed().as_secs_f32() * 1000.0;
         self.timing.probe_ms_max = self.timing.probe_ms_max.max(probe_ms);
-        if self.rotation_mismatch {
+        if self.rotation_mismatch && self.config.area == "auto" {
             // The overlay can't line up with a screen turned the other way: show the game
             // as it is (a clear overlay) and keep probing until the rotation is back in sync.
             unsafe {
@@ -1222,36 +1292,11 @@ impl Engine {
             Self::ensure_target(&mut self.shaded, &self.gl, dst.w.max(1), dst.h.max(1))?;
             let shaded = self.shaded.as_ref().unwrap();
             let src = self.source.as_ref().unwrap();
-            let input = GLImage {
-                handle: Some(src.tex),
-                format: glow::RGBA8,
-                size: Size::new(src.w as u32, src.h as u32),
-            };
-            let output = GLImage {
-                handle: Some(shaded.tex),
-                format: glow::RGBA8,
-                size: Size::new(shaded.w as u32, shaded.h as u32),
-            };
-            let viewport = Viewport::new_render_target_sized_origin(&output, None)
-                .map_err(|e| anyhow!("{e:?}"))?;
             self.frame_count += 1;
             let now = Instant::now();
             let delta_ms = now.duration_since(self.last_frame).as_millis().min(1000) as u32;
             self.last_frame = now;
-            let s = *self.sensors.lock().unwrap();
-            let options = FrameOptions {
-                gyroscope: s.gyroscope,
-                accelerometer: s.accelerometer,
-                accelerometer_rest: s.accelerometer_rest,
-                frametime_delta: delta_ms,
-                frames_per_second: 60.0,
-                ..FrameOptions::default()
-            };
-            unsafe {
-                chain
-                    .frame(&input, &viewport, self.frame_count, Some(&options))
-                    .map_err(|e| anyhow!("{e}"))?;
-            }
+            Self::shade(chain, &self.sensors, src, shaded, self.frame_count, delta_ms, 60.0)?;
             Some(shaded.tex)
         } else {
             Some(self.source.as_ref().unwrap().tex)

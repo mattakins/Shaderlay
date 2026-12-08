@@ -62,8 +62,6 @@ class MotionSensors(context: Context) : SensorEventListener {
     var running = false
         private set
 
-    val available: Boolean get() = accelSensor != null
-
     fun start() {
         if (running || accelSensor == null) return
         running = true

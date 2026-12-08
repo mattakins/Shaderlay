@@ -71,10 +71,12 @@ impl Detector {
                         height: job.height,
                         stride: job.width * 4,
                     };
-                    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Finding {
-                        detection: detect::detect(&frame, job.threshold),
-                        rotated: detect::content_rect(&frame, job.threshold)
-                            .is_some_and(|r| detect::rotated_screen(&frame, r)),
+                    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let content = detect::content_rect(&frame, job.threshold);
+                        Finding {
+                            detection: content.and_then(|r| detect::detect_in(&frame, r)),
+                            rotated: content.is_some_and(|r| detect::rotated_screen(&frame, r)),
+                        }
                     }))
                     .unwrap_or(Finding { detection: None, rotated: false });
                     if msg_tx.send(Msg::Done(found)).is_err() {

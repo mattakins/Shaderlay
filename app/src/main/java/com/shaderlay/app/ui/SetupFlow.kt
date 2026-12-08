@@ -213,15 +213,18 @@ fun SetupFlow(
                         },
                         label = "step",
                     ) { i ->
-                        val later = { next() }
+                        // Only the step on screen moves things on. One sliding away still runs
+                        // for a moment, and its timed auto-advance mustn't skip the next step.
+                        val go = { if (index == i) next() }
+                        val done = { if (index == i) finish() }
                         when (steps[i]) {
-                            SetupStep.Welcome -> WelcomeStep(icon, onStart = ::next, onLater = ::finish)
-                            SetupStep.Access -> AccessStep(icon, a11y, onOpenAccessibility, onOpenAppInfo, ::next, later)
-                            SetupStep.Notify -> NotifyStep(icon, notifs, onRequestNotifications, ::next, later)
-                            SetupStep.Apps -> AppsStep(state, wide, ::next, later)
-                            SetupStep.Shader -> ShaderStep(state, library, wide, height, ::next, later)
-                            SetupStep.TurnOn -> TurnOnStep(state, a11y, onOpenAccessibility, ::next, later)
-                            SetupStep.Tip -> TipStep(icon, onDone = ::finish)
+                            SetupStep.Welcome -> WelcomeStep(icon, onStart = go, onLater = done)
+                            SetupStep.Access -> AccessStep(icon, a11y, onOpenAccessibility, onOpenAppInfo, go, go)
+                            SetupStep.Notify -> NotifyStep(icon, notifs, onRequestNotifications, go, go)
+                            SetupStep.Apps -> AppsStep(state, wide, go, go)
+                            SetupStep.Shader -> ShaderStep(state, library, wide, height, go, go)
+                            SetupStep.TurnOn -> TurnOnStep(state, a11y, onOpenAccessibility, go, go)
+                            SetupStep.Tip -> TipStep(icon, onDone = done)
                         }
                     }
                 }
@@ -845,6 +848,8 @@ private fun PickShader(
 ) {
     val continueFocus = remember { FocusRequester() }
     val picked = state.profile.preset
+    // D-pad right leaves the list for Continue, but only once Continue can take focus.
+    val exit = continueFocus.takeIf { picked != null }
     val preview: @Composable (Modifier, Int) -> Unit = { m, max ->
         ShaderPreview(max, m, active = true)
     }
@@ -868,11 +873,11 @@ private fun PickShader(
         },
     ) {
         if (wide) {
-            Box(Modifier.weight(1f).rise(3)) { PresetList(state, library, showNone = false, exitRight = continueFocus) }
+            Box(Modifier.weight(1f).rise(3)) { PresetList(state, library, showNone = false, exitRight = exit) }
         } else {
             preview(Modifier.rise(2), (height.value * 0.27f).toInt())
             Spacer(Modifier.height(14.dp))
-            Box(Modifier.weight(1f).rise(3)) { PresetList(state, library, showNone = false, exitRight = continueFocus) }
+            Box(Modifier.weight(1f).rise(3)) { PresetList(state, library, showNone = false, exitRight = exit) }
         }
     }
 }

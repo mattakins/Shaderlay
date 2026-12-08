@@ -19,6 +19,11 @@ object AppKind {
         info.category == ApplicationInfo.CATEGORY_GAME || EMULATORS.any { it in info.packageName.lowercase() }
 
     fun isGame(context: Context, pkg: String): Boolean = synchronized(cache) {
+        // Debug builds shade their own test pattern. Shaderlay's own screen is never shaded
+        // either way: its preview shows the shader instead.
+        if (pkg == context.packageName) {
+            return context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+        }
         cache.getOrPut(pkg) {
             runCatching { isGame(context.packageManager.getApplicationInfo(pkg, 0)) }
                 .getOrElse { EMULATORS.any { it in pkg.lowercase() } }
