@@ -1,5 +1,9 @@
 <p align="center">
-  <img src="docs/images/wordmark.png" alt="Shaderlay" width="460">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/wordmark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/wordmark-light.png">
+    <img src="docs/images/wordmark-light.png" alt="Shaderlay" width="460">
+  </picture>
 </p>
 
 <p align="center">
