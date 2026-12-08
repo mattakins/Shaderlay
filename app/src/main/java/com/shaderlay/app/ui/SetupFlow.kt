@@ -28,6 +28,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -294,8 +295,11 @@ private fun StepPage(
      * than above it, so a list keeps its height. For steps whose content is a list.
      */
     beside: Boolean = false,
-    /** Shown under the title in the side column when [beside]; the shader preview. */
-    aside: (@Composable ColumnScope.() -> Unit)? = null,
+    /**
+     * Shown under the title in the side column when [beside], given all the height left there:
+     * the shader preview.
+     */
+    aside: (@Composable (maxHeight: Dp) -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -317,14 +321,18 @@ private fun StepPage(
                 Modifier.widthIn(max = maxWidth).fillMaxWidth().weight(1f).padding(top = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(28.dp),
             ) {
-                Column(Modifier.weight(if (aside != null) 0.46f else 0.38f)) {
-                    header()
-                    if (aside != null) {
-                        Spacer(Modifier.height(20.dp))
-                        aside()
+                if (aside != null) {
+                    // The preview gets the whole height of its column; the title goes over the list.
+                    BoxWithConstraints(Modifier.weight(0.5f).fillMaxHeight()) { aside(maxHeight) }
+                    Column(Modifier.weight(0.5f)) {
+                        header()
+                        Spacer(Modifier.height(16.dp))
+                        content()
                     }
+                } else {
+                    Column(Modifier.weight(0.38f), content = header)
+                    Column(Modifier.weight(0.62f), content = content)
                 }
-                Column(Modifier.weight(if (aside != null) 0.54f else 0.62f), content = content)
             }
         } else {
             Column(
@@ -540,7 +548,7 @@ private fun AccessStep(
             }
         },
     ) {
-        SettingRowMock(icon, on, Modifier.rise(2))
+        SettingRowMock(icon, on, onOpen, Modifier.rise(2))
         if (Build.VERSION.SDK_INT >= 33) {
             AnimatedVisibility(!on, enter = fadeIn(), exit = shrinkVertically(tween(260)) + fadeOut(tween(160))) {
                 Column(Modifier.padding(top = 14.dp).rise(3)) {
@@ -569,10 +577,14 @@ private fun AccessStep(
 
 /** Shaderlay's row in Accessibility settings, with its switch showing the real state. */
 @Composable
-private fun SettingRowMock(icon: IconColor, on: Boolean, modifier: Modifier) {
+private fun SettingRowMock(icon: IconColor, on: Boolean, onOpen: () -> Unit, modifier: Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // It looks like the real switch, so it acts like one: tapping it opens Accessibility,
+        // where the real one is.
         Row(
-            Modifier.fillMaxWidth().clip(Shapes.card).background(Ink.surface).padding(horizontal = 18.dp, vertical = 16.dp),
+            Modifier.fillMaxWidth().focusRing(Shapes.card).clip(Shapes.card).background(Ink.surface)
+                .clickable(onClickLabel = "Open Accessibility settings", onClick = onOpen)
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LogoTile(icon, 40.dp)
@@ -860,7 +872,8 @@ private fun PickShader(
         scroll = false,
         beside = wide,
         aside = if (wide) {
-            { preview(Modifier.rise(2), (height.value * 0.6f).toInt()) }
+            // As large as the column's width and the height under the title allow.
+            { max -> preview(Modifier.rise(2), max.value.toInt()) }
         } else {
             null
         },
@@ -875,7 +888,7 @@ private fun PickShader(
         if (wide) {
             Box(Modifier.weight(1f).rise(3)) { PresetList(state, library, showNone = false, exitRight = exit) }
         } else {
-            preview(Modifier.rise(2), (height.value * 0.27f).toInt())
+            preview(Modifier.rise(2), (height.value * 0.38f).toInt())
             Spacer(Modifier.height(14.dp))
             Box(Modifier.weight(1f).rise(3)) { PresetList(state, library, showNone = false, exitRight = exit) }
         }
