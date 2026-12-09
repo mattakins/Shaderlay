@@ -17,10 +17,11 @@ jobs:
           java-version: '21'
           distribution: 'temurin'
 
+      # The default package list includes the long-gone "tools" package, which now fails the
+      # step; install only what the build needs.
       - uses: android-actions/setup-android@v3
-
-      - name: Install NDK
-        run: sdkmanager "ndk;28.2.13676358"
+        with:
+          packages: 'platform-tools ndk;28.2.13676358'
 
       - name: Install Rust for Android
         run: |
